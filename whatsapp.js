@@ -204,6 +204,7 @@ async function responder(jid, texto, quoted) {
   try {
     const r = await sock.sendMessage(jid, { text: MARCA + ' ' + texto }, quoted ? { quoted } : undefined);
     if (r && r.key && r.key.id) idsEnviados.add(r.key.id);
+    if (r && r.key && r.key.id && paraLigar[jid] && Date.now() - (paraLigar[jid].quando || 0) < 5 * 60000) { ligarMensagem(jid, r.key.id, paraLigar[jid]); delete paraLigar[jid]; }
   } catch (e) { registrar('erro', 'Falha ao responder: ' + e.message); }
 }
 
@@ -389,7 +390,50 @@ function variantesNumero(n) {
 
 // ---------- última ação por conversa (correção rápida / desfazer) ----------
 const ultimos = {}; // jid -> { slug, ids, tipo: 'criar'|'alterar', antes: {id: snapshot}, quando }
-function lembrarUltimo(jid, slug, ids, tipo, antes) { ultimos[jid] = { slug, ids, tipo, antes: antes || {}, quando: Date.now() }; }
+function lembrarUltimo(jid, slug, ids, tipo, antes) { ultimos[jid] = { slug, ids, tipo, antes: antes || {}, quando: Date.now(), criado: Date.now() }; paraLigar[jid] = ultimos[jid]; }
+
+// ---------- correção pela mensagem citada ----------
+// Cada resposta do robô sobre um lançamento fica ligada a ele: quem RESPONDE (cita) aquela mensagem corrige aquele lançamento,
+// mesmo que não seja o último. Fica gravado em disco (sobrevive ao deploy) por 60 dias.
+const paraLigar = {}; // jid -> lançamento cuja próxima resposta do robô deve ser ligada
+const citaveisPath = path.join(dataDir, 'whatsapp', 'citaveis.json');
+let citaveis = null; // { msgs: {msgId: {jid, k}}, lancs: {k: u} }
+function carregarCitaveis() {
+  if (citaveis) return citaveis;
+  try { citaveis = JSON.parse(fs.readFileSync(citaveisPath, 'utf8')); } catch (e) {}
+  if (!citaveis || !citaveis.msgs || !citaveis.lancs) citaveis = { msgs: {}, lancs: {} };
+  return citaveis;
+}
+function salvarCitaveis() {
+  const c = carregarCitaveis(), limite = Date.now() - 60 * 86400000;
+  for (const [k, u] of Object.entries(c.lancs)) if ((u.criado || u.quando || 0) < limite) delete c.lancs[k];
+  for (const [id, x] of Object.entries(c.msgs)) if (!c.lancs[x.k]) delete c.msgs[id];
+  const ks = Object.keys(c.lancs); if (ks.length > 2000) for (const k of ks.slice(0, ks.length - 2000)) delete c.lancs[k];
+  try { fs.writeFileSync(citaveisPath, JSON.stringify(c)); } catch (e) {}
+}
+function ligarMensagem(jid, msgId, u) {
+  const c = carregarCitaveis();
+  if (!u.k) u.k = 'l' + Date.now().toString(36) + crypto.randomBytes(2).toString('hex');
+  c.lancs[u.k] = u;
+  c.msgs[msgId] = { jid, k: u.k };
+  salvarCitaveis();
+}
+function lancamentoCitado(jid, msgId) {
+  if (!msgId) return null;
+  const c = carregarCitaveis(), x = c.msgs[msgId];
+  if (!x || x.jid !== jid) return null;
+  const u = c.lancs[x.k];
+  if (!u) return null;
+  if (ultimos[jid] && ultimos[jid].k === u.k) return ultimos[jid]; // mesmo objeto em memória
+  return u;
+}
+function idCitado(msg) {
+  for (const t of ['extendedTextMessage', 'imageMessage', 'documentMessage', 'audioMessage', 'videoMessage']) {
+    const ci = msg[t] && msg[t].contextInfo;
+    if (ci && ci.stanzaId) return ci.stanzaId;
+  }
+  return '';
+}
 
 // Move as contas do último lançamento para outra empresa (mesmo id, mesmos anexos; se paga, o Acerto muda junto)
 function moverParaEmpresa(u, contas, destino, autor) {
@@ -475,7 +519,8 @@ async function aplicarComandoLanc({ jid, m, quem, cmd, u }) {
       if (l.tabela === 'movimentacao') db.delMovimentacao(slug, l.id); else db.delContaDono(slug, l.id);
       db.addAuditLog(slug, autor, 'excluiu', l.tabela === 'movimentacao' ? 'Movimentação' : 'Conta Dono', 'ID: ' + l.id + ' (desfeito pelo WhatsApp)');
     }
-    delete ultimos[jid];
+    if (ultimos[jid] === u) delete ultimos[jid];
+    u.desfeito = true; salvarCitaveis();
     registrar('desfazer', 'Lançamento em ' + u.lanc.map(l => NOME_TAB[l.tabela]).join(' + '), { quem, empresa: slug });
     await responder(jid, '↩️ Desfeito: apaguei o lançamento em ' + u.lanc.map(l => NOME_TAB[l.tabela]).join(' e ') + '.', m);
     return;
@@ -513,21 +558,26 @@ async function aplicarComandoLanc({ jid, m, quem, cmd, u }) {
   await responder(jid, '✏️ Corrigido:\n' + u.lanc.map(l => linhaLanc(slug, l)).filter(Boolean).join('\n'), m);
 }
 
-async function aplicarComando({ jid, m, quem, cmd }) {
-  const u = ultimos[jid];
+async function aplicarComando({ jid, m, quem, cmd, u }) {
+  u = u || ultimos[jid];
+  const citado = ultimos[jid] !== u;
+  if (u.desfeito) { await responder(jid, 'Esse lançamento já foi desfeito.', m); return; }
+  if (cmd.desfazer && citado && u.tipo !== 'criar' && Date.now() - u.quando > 3 * 3600000) { await responder(jid, 'Esse ajuste é antigo — para voltar como estava, mude pelo sistema (desfazer aqui poderia apagar alterações feitas depois). Nada foi alterado.', m); return; }
+  paraLigar[jid] = cmd.desfazer ? null : u; // a resposta da correção também fica ligada ao lançamento
   if (u.tipo === 'lanc') return aplicarComandoLanc({ jid, m, quem, cmd, u });
   if (u.tipo === 'acerto_comp') {
     if (!cmd.desfazer) { await responder(jid, 'O último foi só o anexo do comprovante num lançamento do Acerto — não tem o que corrigir aí. Para tirar o anexo, responda "desfazer".', m); return; }
     const a = db.getAcertoById(u.slug, u.ids[0]);
     if (a && a.comprovante) { const abs = comprovantePath(a.comprovante); if (abs) { try { fs.unlinkSync(abs); } catch (e) {} } db.setAcertoComprovante(u.slug, a.id, ''); }
-    delete ultimos[jid];
+    if (ultimos[jid] === u) delete ultimos[jid];
+    u.desfeito = true; salvarCitaveis();
     registrar('desfazer', 'Anexo do comprovante no Acerto' + (a ? ': ' + a.descricao : ''), { quem, empresa: u.slug });
     await responder(jid, '↩️ Desfeito: tirei o comprovante do lançamento do Acerto' + (a ? ' "' + a.descricao + '"' : '') + '.', m);
     return;
   }
   let { slug, ids } = u;
   let contas = ids.map(id => db.getContaPagarById(slug, id)).filter(Boolean);
-  if (!contas.length) { delete ultimos[jid]; await responder(jid, 'Não achei mais o último lançamento (pode ter sido apagado no sistema).', m); return; }
+  if (!contas.length) { if (ultimos[jid] === u) delete ultimos[jid]; u.desfeito = true; salvarCitaveis(); await responder(jid, 'Não achei mais ' + (citado ? 'esse' : 'o último') + ' lançamento (pode ter sido apagado no sistema).', m); return; }
   const autor = 'WhatsApp (' + quem + ')';
 
   // Trocar a empresa do último lançamento ("empresa tmt"): move a(s) conta(s) para a outra empresa
@@ -567,7 +617,8 @@ async function aplicarComando({ jid, m, quem, cmd }) {
       }
       nomes.push(c.descricao + ' (' + fmtV(c.valor) + ')');
     }
-    delete ultimos[jid];
+    if (ultimos[jid] === u) delete ultimos[jid];
+    u.desfeito = true; salvarCitaveis();
     registrar('desfazer', nomes.join('; '), { quem, empresa: slug });
     await responder(jid, '↩️ Desfeito: ' + (u.tipo === 'criar' ? 'apaguei ' : 'voltei como estava ') + nomes.join('; ') + '.', m);
     return;
@@ -706,6 +757,15 @@ async function tratarMensagem(m) {
   const historicoAntes = conversaRecente(jid);
   anotar(jid, quem, (texto || '') + (media ? ' [anexo: ' + (media.fileName || (msg.imageMessage ? 'imagem' : 'arquivo')) + ']' : ''));
 
+  // Respondeu (citou) a mensagem do robô sobre um lançamento: a correção vale para AQUELE lançamento (mesmo que não seja o último)
+  const alvoCit = !media && texto ? lancamentoCitado(jid, idCitado(msg)) : null;
+  if (alvoCit) {
+    const cmd = comandoRapido(texto);
+    if (cmd) return aplicarComando({ jid, m, quem, cmd, u: alvoCit });
+    return analisarEExecutar({ jid, m, texto, media: null, quem, empresaFixa, cfg, padraoGrupo, historico: historicoAntes, alvo: alvoCit,
+      extra: 'O usuário RESPONDEU (citou) a mensagem do robô sobre o "Último lançamento desta conversa" informado acima: a mensagem se refere a ESSE lançamento (se for correção, use acao "corrigir").' });
+  }
+
   // Resposta a uma pergunta pendente ("1", "2", "cancelar")
   const pend = pendentes[jid];
   if (pend && !media) {
@@ -842,7 +902,7 @@ function chaveBarras(linha) {
   return l;
 }
 
-async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg, padraoGrupo, extra, historico }) {
+async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg, padraoGrupo, extra, historico, alvo }) {
   const conv = (historico || conversaRecente(jid)).slice(-10);
   const g = grokCfg();
   if (!g.apiKey && !g.reserva.apiKey) { await responder(jid, 'A chave da API do Grok não está configurada no sistema (Configurações → WhatsApp).', m); return; }
@@ -888,8 +948,8 @@ async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg,
       }
     } else { await responder(jid, 'Formato ' + (media.mimeType || 'desconhecido') + ' não suportado. Envie foto (JPG/PNG) ou PDF.', m); return; }
   }
-  const ult = !media && ultimos[jid] && ultimos[jid].tipo !== 'lanc' && Date.now() - ultimos[jid].quando < 3 * 3600000 ? ultimos[jid] : null;
-  const ultimoCtx = ult && ult.tipo !== 'acerto_comp' ? ult.ids.slice(0, 3).map(id => db.getContaPagarById(ult.slug, id)).filter(Boolean).map(c => ({ empresa: ult.slug, onde: 'Contas a Pagar' + (estaPaga(c) ? ' (paga, já foi para o Acerto)' : ' (pendente)'), descricao: c.descricao, valor: c.valor, vencimento: c.vencimento, fornecedor: c.fornecedor, categoria: c.categoria, tipo_nota: c.tipo_nota || 'não definido', recorrente: !!c.recorrente, pago_por: c.pago_por || '', tem_comprovante: !!c.comprovante, tem_boleto: !!c.boleto_arquivo, tem_pedido: !!c.pedido_arquivo })) : null;
+  const ult = alvo || (!media && ultimos[jid] && ultimos[jid].tipo !== 'lanc' && Date.now() - ultimos[jid].quando < 3 * 3600000 ? ultimos[jid] : null);
+  const ultimoCtx = ult && ult.tipo === 'lanc' ? (ult.lanc || []).map(l => linhaLanc(ult.slug, l)).filter(Boolean) : ult && ult.tipo !== 'acerto_comp' ? ult.ids.slice(0, 3).map(id => db.getContaPagarById(ult.slug, id)).filter(Boolean).map(c => ({ empresa: ult.slug, onde: 'Contas a Pagar' + (estaPaga(c) ? ' (paga, já foi para o Acerto)' : ' (pendente)'), descricao: c.descricao, valor: c.valor, vencimento: c.vencimento, fornecedor: c.fornecedor, categoria: c.categoria, tipo_nota: c.tipo_nota || 'não definido', recorrente: !!c.recorrente, pago_por: c.pago_por || '', tem_comprovante: !!c.comprovante, tem_boleto: !!c.boleto_arquivo, tem_pedido: !!c.pedido_arquivo })) : null;
   const prompt = 'Mensagem do usuário: ' + (texto ? JSON.stringify(texto) : '(sem texto, só o anexo)') + '\n'
     + (!multi ? 'Empresa desta conversa (fixa): ' + empresaFixa + '\n'
       : 'Esta conversa tem VÁRIAS empresas. Descubra a empresa nesta ordem: 1) nome citado no texto da mensagem; 2) se for BOLETO, o pagador/sacado (devedor); 3) se for COMPROVANTE, o pagador (quem pagou). Compare com "nome" e "tambem_aparece_como" (inclui CNPJs) das empresas; um apelido vale mais que o nome — use o slug da empresa a que o apelido pertence. Preencha "pagador" com o nome/CNPJ do pagador que você leu.\n'
@@ -927,7 +987,7 @@ async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg,
     const empTexto = multi && peloTexto && peloTexto.slug && peloTexto.slug !== ult.slug ? peloTexto.slug : '';
     const empIA = c.empresa && empresas.some(e => e.slug === c.empresa) && c.empresa !== ult.slug ? c.empresa : '';
     if (empTexto || empIA) itens.unshift({ campo: 'empresa', slug: empTexto || empIA, valor: empTexto || empIA });
-    return aplicarComando({ jid, m, quem, cmd: c.desfazer ? { desfazer: true } : { itens } });
+    return aplicarComando({ jid, m, quem, cmd: c.desfazer ? { desfazer: true } : { itens }, u: ult });
   }
   if (analise.acao === 'alterar' && analise.conta_id) {
     const slugA = !multi ? empresaFixa : ((analise.empresa && empresas.some(e => e.slug === analise.empresa)) ? analise.empresa : (empresas.find(e => db.getContaPagarById(e.slug, analise.conta_id)) || {}).slug);
@@ -1337,7 +1397,8 @@ async function executarLancamento({ jid, m, quem, slug, nomeEmp, analise, media 
     db.addAuditLog(slug, autor, 'criou', 'Conta Dono', 'ID: ' + item.id + ' - ' + desc + ' - R$ ' + valor);
     feitos.push({ tabela: 'conta_dono', id: item.id });
   }
-  ultimos[jid] = { slug, ids: [], tipo: 'lanc', lanc: feitos, quando: Date.now() };
+  ultimos[jid] = { slug, ids: [], tipo: 'lanc', lanc: feitos, quando: Date.now(), criado: Date.now() };
+  paraLigar[jid] = ultimos[jid];
   registrar('criar', nomeEmp + ': ' + feitos.map(f => NOME_TAB[f.tabela]).join(' + ') + ' — ' + desc + ' ' + fmtV(valor), { quem, empresa: slug });
   await responder(jid, '💰 *' + nomeEmp + '* — lancei:\n' + feitos.map(f => linhaLanc(slug, f)).filter(Boolean).join('\n')
     + (media ? '\n(o anexo não fica guardado nessas abas)' : '')
