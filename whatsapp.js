@@ -964,7 +964,12 @@ async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg,
   let analise;
   g.onReserva = e => registrar('aviso', 'Grok falhou (' + String(e.message).slice(0, 120) + ') — usando a IA reserva (NVIDIA ' + g.reserva.modelo + ')', { quem });
   try { analise = await grok.perguntarJson(g, { system: SYSTEM, texto: prompt, imagens }); }
-  catch (e) { registrar('erro', 'Grok: ' + e.message, { quem }); await responder(jid, 'Não consegui consultar a IA agora: ' + e.message, m); return; }
+  catch (e) {
+    registrar('erro', 'Grok: ' + e.message + (g.reserva.apiKey ? '' : ' (IA reserva NVIDIA sem chave — não havia para onde passar)'), { quem });
+    const motivo = /capacity/i.test(e.message) ? 'a IA (Grok) está sobrecarregada agora' : /credit|402/i.test(e.message) ? 'acabaram os créditos da IA (Grok)' : 'a IA respondeu com erro: ' + e.message.slice(0, 150);
+    await responder(jid, 'Não consegui analisar: ' + motivo + '.' + (g.reserva.apiKey ? '' : ' A IA reserva não está configurada (Configurações → WhatsApp → chave NVIDIA).') + ' Reenvie daqui a alguns minutos.', m);
+    return;
+  }
   registrar('analise', (analise.acao || '?') + ' — ' + (analise.mensagem || ''), { quem, texto, empresa: analise.empresa || empresaFixa });
   if (boletoPdf) analise.boletoPdf = boletoPdf;
 

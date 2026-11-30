@@ -43,7 +43,14 @@ async function perguntarJson(cfg, entrada) {
     throw new Error('Chave da API do Grok não configurada');
   }
   try { return await perguntarGrok(cfg, entrada); }
-  catch (e) {
+  catch (e0) {
+    let e = e0;
+    // Grok lotado ("at capacity", 429 sem ser crédito) ou fora do ar (5xx): espera um pouco e tenta de novo antes da reserva
+    const lotado = (e.status === 429 && !/credit|quota|limit exceeded/i.test(e.message)) || e.status >= 500 || /capacity/i.test(e.message);
+    if (lotado) {
+      await new Promise(r => setTimeout(r, cfg.esperaRetentativa === undefined ? 5000 : cfg.esperaRetentativa));
+      try { return await perguntarGrok(cfg, entrada); } catch (e1) { e = e1; }
+    }
     if (!reserva) throw e;
     if (typeof cfg.onReserva === 'function') { try { cfg.onReserva(e); } catch (x) {} }
     try { return await perguntarNvidia(reserva, entrada); }
