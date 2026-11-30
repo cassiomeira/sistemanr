@@ -291,7 +291,7 @@ function resumoConta(c) {
     + '\n   ' + (c.categoria || 'Outros') + ' · ' + txtDF(c.tipo_nota) + ' · ' + (c.recorrente ? 'recorrente' : 'não recorrente')
     + ' · ' + (estaPaga(c) ? 'paga (' + c.pago_por + ')' : 'pendente') + (c.a_chegar ? ' · 🚚 produto a chegar' : '');
 }
-const DICA = '\n\n_Para corrigir, responda (pode juntar na mesma mensagem, ex.: "rec d" ou "valor 350 f"): D, F, rec, não rec, cat <categoria>, venc 10/12, valor 450, forn <nome>, desc <texto>, a chegar, chegou ou desfazer._';
+const DICA = '\n\n_Para corrigir, responda (pode juntar na mesma mensagem, ex.: "rec d" ou "valor 350 f"): D, F, rec, não rec, cat <categoria>, venc 10/12, valor 450, forn <nome>, desc <texto>, empresa <nome>, a chegar, chegou ou desfazer._';
 
 // ---------- comprovantes repetidos (hash do arquivo) ----------
 const hashesPath = path.join(dataDir, 'whatsapp', 'hashes.json');
@@ -391,9 +391,39 @@ function variantesNumero(n) {
 const ultimos = {}; // jid -> { slug, ids, tipo: 'criar'|'alterar', antes: {id: snapshot}, quando }
 function lembrarUltimo(jid, slug, ids, tipo, antes) { ultimos[jid] = { slug, ids, tipo, antes: antes || {}, quando: Date.now() }; }
 
+// Move as contas do último lançamento para outra empresa (mesmo id, mesmos anexos; se paga, o Acerto muda junto)
+function moverParaEmpresa(u, contas, destino, autor) {
+  const origem = u.slug;
+  const cats = db.getConfig(destino).categoriasLoja || [];
+  const hist = historico(destino);
+  for (const c of contas) {
+    const paga = estaPaga(c);
+    if (paga) db.delAcertoPorConta(origem, c.id);
+    db.delContaPagar(origem, c.id);
+    db.addAuditLog(origem, autor, 'excluiu', 'Contas a Pagar', 'ID: ' + c.id + ' - ' + c.descricao + ' (movida para ' + destino + ' pelo WhatsApp)');
+    const h = acharNoHistorico(hist, c.fornecedor, c.descricao);
+    const categoria = cats.find(x => norm(x) === norm(c.categoria)) || (h && h.categoria && cats.includes(h.categoria) ? h.categoria : 'Outros');
+    deps.criarConta(destino, { id: c.id, vencimento: c.vencimento, descricao: c.descricao, valor: c.valor, recorrente: c.recorrente, boleto_chegou: c.boleto_chegou,
+      pago_por: '', categoria, tipo_nota: c.tipo_nota || '', fornecedor: c.fornecedor || '', a_chegar: c.a_chegar, grupo_parcela: c.grupo_parcela || '', linha_digitavel: c.linha_digitavel || '' }, autor);
+    const f = {};
+    for (const k of ['comprovante', 'boleto_arquivo', 'pedido_arquivo']) if (c[k]) f[k] = c[k];
+    if (paga) f.pago_por = c.pago_por; // recria a saída no Acerto da empresa certa
+    if (Object.keys(f).length) deps.atualizarConta(destino, c.id, f, autor);
+  }
+  try {
+    const todos = lerHashes(), ids = new Set(contas.map(c => c.id));
+    let mudou = false;
+    for (const k of Object.keys(todos)) if (todos[k].slug === origem && ids.has(todos[k].conta)) { todos[k].slug = destino; mudou = true; }
+    if (mudou) fs.writeFileSync(hashesPath, JSON.stringify(todos));
+  } catch (e) {}
+  u.slug = destino;
+  u.ids = contas.map(c => c.id);
+  u.quando = Date.now();
+}
+
 // Lê uma ou mais correções na mesma mensagem: "rec d", "350 forn CEMIG rec sim", "ven 10", "D/F: D".
 // Devolve null se sobrar texto que não é comando (aí a mensagem segue para a IA).
-const FIM_CMD = String.raw`(?=\s+(?:d|f|dentro|fora|rec|recorrente|mensal|fixa|n[aã]o\s+rec\w*|ven\w*|valor|forn\w*|desc\w*|cat\w*|a\s+chegar|chegou|j[aá]\s+chegou)(?:[\s,;]|$)|\s*[,;]|$)`;
+const FIM_CMD = String.raw`(?=\s+(?:d|f|dentro|fora|rec|recorrente|mensal|fixa|n[aã]o\s+rec\w*|ven\w*|valor|forn\w*|desc\w*|cat\w*|emp\w*|a\s+chegar|chegou|j[aá]\s+chegou)(?:[\s,;]|$)|\s*[,;]|$)`;
 const REGRAS_CMD = [
   [/^(?:d\s*\/\s*f|d-f|df)\s*:?\s*/i, () => null],
   [/^(?:n[aã]o\s+rec(?:orrente)?|rec(?:orrente)?\s+n[aã]o|nrec|avulsa?)(?=[\s,;]|$)/i, () => ({ campo: 'recorrente', valor: 0 })],
@@ -408,6 +438,8 @@ const REGRAS_CMD = [
   [new RegExp(String.raw`^cat(?:egoria)?\s+(.+?)` + FIM_CMD, 'i'), m => ({ campo: 'categoria', valor: m[1].trim() })],
   [new RegExp(String.raw`^forn(?:ecedor)?\s+(.+?)` + FIM_CMD, 'i'), m => ({ campo: 'fornecedor', valor: m[1].trim() })],
   [new RegExp(String.raw`^desc(?:ri[cç][aã]o)?\s+(.+?)` + FIM_CMD, 'i'), m => ({ campo: 'descricao', valor: m[1].trim() })],
+  // "empresa tmt", "emp spn", "é da tmt", "corrigir para empresa tmt", "lançar na empresa masternet"
+  [new RegExp(String.raw`^(?:(?:corrig\w*|muda\w*|mud[ae]|troca\w*|passa\w*|lan[cç]\w*|joga\w*|mov\w*)\s+)?(?:(?:pra|para|p\/|na|no|em)\s+)?(?:a\s+)?(?:empresa|emp|[eé]\s+d[ao])\s*:?\s+(\S+(?:\s+\S+){0,2}?)` + FIM_CMD, 'i'), m => ({ campo: 'empresa', valor: m[1].trim() })],
 ];
 function comandoRapido(texto) {
   let t = String(texto || '').trim().replace(/[.!]+$/, '');
@@ -493,10 +525,30 @@ async function aplicarComando({ jid, m, quem, cmd }) {
     await responder(jid, '↩️ Desfeito: tirei o comprovante do lançamento do Acerto' + (a ? ' "' + a.descricao + '"' : '') + '.', m);
     return;
   }
-  const { slug, ids } = u;
-  const contas = ids.map(id => db.getContaPagarById(slug, id)).filter(Boolean);
+  let { slug, ids } = u;
+  let contas = ids.map(id => db.getContaPagarById(slug, id)).filter(Boolean);
   if (!contas.length) { delete ultimos[jid]; await responder(jid, 'Não achei mais o último lançamento (pode ter sido apagado no sistema).', m); return; }
   const autor = 'WhatsApp (' + quem + ')';
+
+  // Trocar a empresa do último lançamento ("empresa tmt"): move a(s) conta(s) para a outra empresa
+  const itEmp = !cmd.desfazer && (cmd.itens || []).find(it => it.campo === 'empresa');
+  let movida = '';
+  if (itEmp) {
+    const empresas = db.getEmpresas();
+    const alvo = norm(itEmp.slug || itEmp.valor);
+    const ach = itEmp.slug ? { slug: itEmp.slug } : identificarEmpresa(itEmp.valor, lerConfig());
+    const destino = (ach && ach.slug) || ((empresas.find(e => norm(e.slug) === alvo || norm(e.nome) === alvo) || {}).slug) || '';
+    if (!destino || !empresas.some(e => e.slug === destino)) { await responder(jid, 'Não achei a empresa "' + itEmp.valor + '". Empresas: ' + empresas.map(e => e.nome).join(', ') + '\nNada foi alterado.', m); return; }
+    const nomeDest = (empresas.find(e => e.slug === destino) || {}).nome || destino;
+    if (destino !== slug) {
+      if (u.tipo !== 'criar') { await responder(jid, 'Só consigo trocar a empresa de um lançamento que acabei de criar. Essa conta já existia — mude pelo sistema. Nada foi alterado.', m); return; }
+      moverParaEmpresa(u, contas, destino, autor);
+      registrar('corrigir', 'empresa ' + slug + ' → ' + destino + ' em ' + contas.length + ' conta(s)', { quem, empresa: destino });
+      slug = destino; ids = u.ids;
+      contas = ids.map(id => db.getContaPagarById(slug, id)).filter(Boolean);
+    }
+    movida = nomeDest;
+  }
 
   if (cmd.desfazer) {
     const nomes = [];
@@ -538,9 +590,14 @@ async function aplicarComando({ jid, m, quem, cmd }) {
     } else if (it.campo === 'valor') {
       if (!it.valor) { await responder(jid, 'Valor inválido. Ex.: valor 450,00. Nada foi alterado.', m); return; }
       campos.valor = it.valor;
-    } else campos[it.campo] = it.valor;
+    } else if (it.campo !== 'empresa') campos[it.campo] = it.valor;
   }
-  if (!Object.keys(campos).length) { await responder(jid, 'Não entendi o que corrigir. Ex.: D, F, rec, cat energia, venc 10/12, valor 450.', m); return; }
+  if (movida && !Object.keys(campos).length) {
+    u.quando = Date.now();
+    await responder(jid, '🔀 Passei para a empresa *' + movida + '*:\n' + (contas.length > 3 ? resumoConta(contas[0]) + '\n(e mais ' + (contas.length - 1) + ' parcela(s))' : contas.map(resumoConta).join('\n')), m);
+    return;
+  }
+  if (!Object.keys(campos).length) { await responder(jid, 'Não entendi o que corrigir. Ex.: D, F, rec, cat energia, venc 10/12, valor 450, empresa TMT.', m); return; }
 
   for (const c of contas) {
     deps.atualizarConta(slug, c.id, campos, autor);
@@ -549,7 +606,7 @@ async function aplicarComando({ jid, m, quem, cmd }) {
   u.quando = Date.now();
   const atual = ids.map(id => db.getContaPagarById(slug, id)).filter(Boolean);
   registrar('corrigir', Object.keys(campos).map(k => k + '=' + campos[k]).join(', ') + ' em ' + atual.length + ' conta(s)', { quem, empresa: slug });
-  await responder(jid, '✏️ Corrigido:\n' + (atual.length > 3 ? resumoConta(atual[0]) + '\n(e mais ' + (atual.length - 1) + ' parcela(s) com a mesma alteração)' : atual.map(resumoConta).join('\n')), m);
+  await responder(jid, '✏️ Corrigido' + (movida ? ' (empresa *' + movida + '*)' : '') + ':\n' + (atual.length > 3 ? resumoConta(atual[0]) + '\n(e mais ' + (atual.length - 1) + ' parcela(s) com a mesma alteração)' : atual.map(resumoConta).join('\n')), m);
 }
 
 // ---------- fluxo principal ----------
@@ -658,6 +715,14 @@ async function tratarMensagem(m) {
       const p = Object.assign({}, pend.analise.pedido || {}, { parcelas: [], condicao: /vista/i.test(texto) ? '0' : texto });
       return executar({ jid, m, quem, slug: pend.slug, media: pend.media, padraoGrupo, analise: Object.assign({}, pend.analise, { pedido: p }) });
     }
+    if (pend.tipo === 'empresa' && !/^\d+$/.test(texto.trim())) {
+      // respondeu com o nome ("TMT", "é da masternet")
+      const t = texto.trim().replace(/^(?:[eé]\s+)?(?:d[ao]|na|no|para|pra)?\s*(?:empresa\s+)?/i, '');
+      const ach = identificarEmpresa(t, cfg) || identificarEmpresa(texto, cfg);
+      const porNome = !(ach && ach.slug) && pend.opcoes.find(o => norm(o.nome) === norm(t) || norm(o.slug) === norm(t));
+      const slugEsc = (ach && ach.slug) || (porNome && porNome.slug);
+      if (slugEsc && t.split(/\s+/).length <= 4) { delete pendentes[jid]; return analisarEExecutar({ jid, m, texto: pend.texto, media: pend.media, quem, empresaFixa: slugEsc, cfg, padraoGrupo }); }
+    }
     const n = parseInt(texto, 10);
     if (n >= 1 && n <= pend.opcoes.length && /^\d+$/.test(texto.trim())) {
       delete pendentes[jid];
@@ -740,9 +805,9 @@ function montarContexto(slugs, cfg) {
 
 const SYSTEM = `Você é o assistente financeiro do sistema Nunes Rocha. O dono das empresas te manda, pelo WhatsApp, comprovantes de pagamento (foto/PDF), boletos a pagar, perguntas e textos curtos como "lavagem caminhão branco pago da clc", "criar conta energia 450 vence dia 10 fora mensal" ou "o que vence hoje?".
 Decida UMA ação e devolva SOMENTE um JSON com este formato:
-{"acao":"quitar"|"criar"|"boleto"|"pedido"|"responder"|"alterar"|"lancamento"|"consultar"|"corrigir"|"perguntar"|"ignorar","empresa":slug|null,"conta_id":string|null,"candidatos":[ids],"valor":number|null,"data_pagamento":"YYYY-MM-DD"|null,"descricao":string|null,"fornecedor":string|null,"categoria":string|null,"vencimento":"YYYY-MM-DD"|null,"pago":true|false,"pago_por":string|null,"tipo_nota":"D"|"F"|null,"recorrente":true|false|null,"parcelas":{"qtd":number,"valor_parcela":number,"primeiro_vencimento":"YYYY-MM-DD"}|null,"linha_digitavel":string|null,"tipo_documento":"comprovante"|"boleto"|"nota"|null,"produto_a_chegar":true|false|null,"pedido":{"numero":string|null,"data":"YYYY-MM-DD"|null,"parcelas":[{"vencimento":"YYYY-MM-DD","valor":number}],"condicao":string|null}|null,"pagador":string|null,"consulta":{"status":"pendentes"|"pagas"|"todas","de":"YYYY-MM-DD"|null,"ate":"YYYY-MM-DD"|null,"categoria":string|null,"texto":string|null}|null,"lancamento":{"movimentacao":true|false,"tipo_mov":"entrada"|"saida"|null,"conta_celso":true|false,"tipo_celso":"debito"|"credito"|null,"valor":number,"data":"YYYY-MM-DD"|null,"descricao":string}|null,"correcao":{"tipo_nota":"D"|"F"|null,"recorrente":true|false|null,"categoria":string|null,"vencimento":"YYYY-MM-DD"|null,"valor":number|null,"fornecedor":string|null,"descricao":string|null,"a_chegar":true|false|null,"desfazer":true|false}|null,"confianca":0..1,"mensagem":"texto curto em português para o usuário"}
+{"acao":"quitar"|"criar"|"boleto"|"pedido"|"responder"|"alterar"|"lancamento"|"consultar"|"corrigir"|"perguntar"|"ignorar","empresa":slug|null,"conta_id":string|null,"candidatos":[ids],"valor":number|null,"data_pagamento":"YYYY-MM-DD"|null,"descricao":string|null,"fornecedor":string|null,"categoria":string|null,"vencimento":"YYYY-MM-DD"|null,"pago":true|false,"pago_por":string|null,"tipo_nota":"D"|"F"|null,"recorrente":true|false|null,"parcelas":{"qtd":number,"valor_parcela":number,"primeiro_vencimento":"YYYY-MM-DD"}|null,"linha_digitavel":string|null,"tipo_documento":"comprovante"|"boleto"|"nota"|null,"produto_a_chegar":true|false|null,"pedido":{"numero":string|null,"data":"YYYY-MM-DD"|null,"parcelas":[{"vencimento":"YYYY-MM-DD","valor":number}],"condicao":string|null}|null,"pagador":string|null,"consulta":{"status":"pendentes"|"pagas"|"todas","de":"YYYY-MM-DD"|null,"ate":"YYYY-MM-DD"|null,"categoria":string|null,"texto":string|null}|null,"lancamento":{"movimentacao":true|false,"tipo_mov":"entrada"|"saida"|null,"conta_celso":true|false,"tipo_celso":"debito"|"credito"|null,"valor":number,"data":"YYYY-MM-DD"|null,"descricao":string}|null,"correcao":{"empresa":slug|null,"tipo_nota":"D"|"F"|null,"recorrente":true|false|null,"categoria":string|null,"vencimento":"YYYY-MM-DD"|null,"valor":number|null,"fornecedor":string|null,"descricao":string|null,"a_chegar":true|false|null,"desfazer":true|false}|null,"confianca":0..1,"mensagem":"texto curto em português para o usuário"}
 Regras:
-- "corrigir": a mensagem ajusta o "Último lançamento desta conversa" (ex.: "rec d", "muda pra dentro", "é recorrente", "categoria aluguel", "vence dia 15", "o valor é 350", "apaga esse"). Preencha em correcao SÓ os campos citados (os outros null); "apaga/cancela esse lançamento" = desfazer true.
+- "corrigir": a mensagem ajusta o "Último lançamento desta conversa" (ex.: "rec d", "muda pra dentro", "é recorrente", "categoria aluguel", "vence dia 15", "o valor é 350", "apaga esse"). Preencha em correcao SÓ os campos citados (os outros null); "apaga/cancela esse lançamento" = desfazer true. "é da TMT", "corrigir para empresa X", "lançar na empresa X" = correcao.empresa com o slug da empresa (o sistema move a conta).
 - NUNCA diga em "mensagem" que você alterou, criou ou quitou algo: quem executa e confirma é o sistema.
 - produto_a_chegar: true quando é compra de MERCADORIA/produto físico que ainda vai ser entregue (pedido de compra, compra em loja virtual/Mercado Livre, print do pedido, nota de mercadoria, "comprei X", "pedido"); false para serviço, conta de consumo, combustível, imposto, salário, aluguel etc.; null se não der para saber. Em "pedido" é sempre true. Se o usuário disser que já chegou/recebeu, false.
 - tipo_documento: "comprovante" = comprovante de PAGAMENTO emitido por banco/app/maquininha (PIX, TED, DOC, transferência, boleto pago com autenticação, via do cartão/maquininha); "boleto" = boleto a pagar; "nota" = notinha, recibo, cupom, nota fiscal, ordem de serviço, pedido, orçamento, fatura ou print de compra (documento da compra, NÃO prova pagamento — mesmo que o texto diga "pago").
@@ -763,7 +828,7 @@ Regras:
 - parcelas: só quando falar em parcelas ("3x", "em 4 parcelas", "10 vezes"). valor_parcela = valor de CADA parcela (se informou o total, divida pela quantidade, 2 casas). primeiro_vencimento = data da 1ª parcela (se não disser, hoje + 30 dias). Nesse caso preencha também valor = valor_parcela.
 - "lancamento": SÓ quando a mensagem citar a aba MOVIMENTAÇÃO ("movimentação", "mov", "na movimentação") e/ou a CONTA DO CELSO ("conta do Celso", "conta do dono", "Celso deve", "Celso pagou", "retirada do Celso"). Não é conta a pagar. movimentacao=true se citar movimentação; conta_celso=true se citar conta do Celso (pode ser as duas). tipo_mov: "entrada" ou "saida" pelo texto (null se não disser). tipo_celso: "debito" = Celso deve (retirou/pegou dinheiro, a empresa pagou algo dele); "credito" = Celso pagou (colocou dinheiro, pagou algo da empresa); null se não der para saber. descricao curta (ex.: "Reserva"), data só se citada.
 - "consultar": perguntas sobre as contas ("o que vence hoje", "quanto falta pagar essa semana", "quais estão atrasadas", "quanto paguei de combustível em novembro"). Preencha consulta: status ("pendentes" para a vencer/atrasadas, "pagas" para o que já foi pago, "todas"), de/ate (período pelo vencimento; atrasadas = de hoje-365 até ontem; "essa semana" = hoje até domingo), categoria (se citar uma categoria da empresa) e texto (palavra para filtrar descrição/fornecedor, ex.: "combustível", "cemig"). empresa = slug se a pergunta citar uma empresa, senão null (todas).
-- Se a empresa não estiver definida e a mensagem não deixar claro qual é (exceto "consultar"), use "perguntar" com empresa=null (o sistema lista as empresas).
+- EMPRESA: NUNCA chute a empresa. Só preencha "empresa" se o nome/apelido/CNPJ estiver escrito na mensagem ou no documento (pagador/sacado), ou se for uma conta que já existe (conta_id). Não deduza pela conversa recente, pelo fornecedor, por placa de veículo nem pelo histórico. Sem isso, empresa=null (o sistema pergunta ao usuário).
 - pago_por: só preencha se a mensagem citar quem pagou e o nome existir em colaboradores da empresa; senão null.
 - "responder": o usuário fez uma pergunta ou comentário que não pede lançamento nem consulta de várias contas — ex.: "criou no contas a pagar?", "ficou como D ou F?", "anexou o comprovante?", "por que lançou assim?". Responda em "mensagem" (curta, em português) usando o "Último lançamento", a "Conversa recente" e o contexto. Não precisa de empresa. Nunca diga que fez algo que não está no contexto.
 - "ignorar": conversa sem relação com finanças (cumprimentos etc.). Nunca invente valores: se não houver valor legível, deixe null.
@@ -858,6 +923,10 @@ async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg,
     if (c.fornecedor) itens.push({ campo: 'fornecedor', valor: c.fornecedor });
     if (c.descricao) itens.push({ campo: 'descricao', valor: c.descricao });
     if (c.a_chegar === true || c.a_chegar === false) itens.push({ campo: 'a_chegar', valor: c.a_chegar ? 1 : 0 });
+    // troca de empresa ("corrigir para empresa TMT", "lançar na masternet")
+    const empTexto = multi && peloTexto && peloTexto.slug && peloTexto.slug !== ult.slug ? peloTexto.slug : '';
+    const empIA = c.empresa && empresas.some(e => e.slug === c.empresa) && c.empresa !== ult.slug ? c.empresa : '';
+    if (empTexto || empIA) itens.unshift({ campo: 'empresa', slug: empTexto || empIA, valor: empTexto || empIA });
     return aplicarComando({ jid, m, quem, cmd: c.desfazer ? { desfazer: true } : { itens } });
   }
   if (analise.acao === 'alterar' && analise.conta_id) {
@@ -881,12 +950,19 @@ async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg,
     const alvo = !multi ? [empresaFixa] : (peloTexto && peloTexto.slug ? [peloTexto.slug] : (analise.empresa && empresas.some(e => e.slug === analise.empresa) ? [analise.empresa] : empresas.map(e => e.slug)));
     return executarConsulta({ jid, m, slugs: alvo, c: analise.consulta || {} });
   }
-  let slug = multi ? '' : empresaFixa;
+  let slug = multi ? '' : empresaFixa, sugestaoIA = '';
   if (multi) {
     // texto do usuário > pagador lido no documento (apelidos/CNPJ) > escolha da IA > nomes no PDF
     const pagador = identificarEmpresa(analise.pagador, cfg);
     const noPdf = boletoPdf || anexoTexto ? identificarEmpresa(anexoTexto, cfg) : null;
-    slug = (peloTexto && peloTexto.slug) || (pagador && pagador.slug) || (empresas.some(e => e.slug === analise.empresa) ? analise.empresa : '') || (noPdf && noPdf.slug) || '';
+    slug = (peloTexto && peloTexto.slug) || (pagador && pagador.slug) || (noPdf && noPdf.slug) || '';
+    // Regra do Cassio: sem a empresa no texto nem no documento, PERGUNTA (nada de palpite da IA).
+    // Exceção: a IA casou com uma conta que já existe (quitar/boleto/alterar com conta_id) — a empresa é a da conta.
+    if (!slug && empresas.some(e => e.slug === analise.empresa)) {
+      const contaExiste = analise.conta_id && db.getContaPagarById(analise.empresa, analise.conta_id);
+      if (contaExiste) slug = analise.empresa;
+      else sugestaoIA = analise.empresa;
+    }
     if (slug) registrar('empresa', 'Empresa ' + slug + (peloTexto && peloTexto.slug === slug ? ' pelo texto (' + peloTexto.motivo + ')' : pagador && pagador.slug === slug ? ' pelo pagador (' + pagador.motivo + ')' : ' pela IA'), { quem });
   }
   // Comprovante que traz a linha digitável / código de barras de um boleto já lançado: quita essa conta direto
@@ -901,7 +977,8 @@ async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg,
   if (!slug || !empresas.some(e => e.slug === slug)) {
     const opcoes = empresas.map(e => ({ slug: e.slug, nome: e.nome }));
     pendentes[jid] = { tipo: 'empresa', opcoes, texto, media, quando: Date.now() };
-    await responder(jid, 'De qual empresa é esse lançamento? Responda com o número:\n' + opcoes.map((o, i) => (i + 1) + '. ' + o.nome).join('\n'), m);
+    if (sugestaoIA) registrar('empresa', 'Empresa não informada — perguntei (a IA sugeria ' + sugestaoIA + ')', { quem });
+    await responder(jid, (analise.mensagem && analise.acao !== 'perguntar' ? analise.mensagem + '\n\n' : '') + 'De qual empresa é esse lançamento? Responda com o número ou o nome:\n' + opcoes.map((o, i) => (i + 1) + '. ' + o.nome).join('\n'), m);
     return;
   }
   if (analise.acao === 'perguntar' || (analise.acao === 'quitar' && (!analise.conta_id || (analise.confianca || 0) < 0.6))) {
