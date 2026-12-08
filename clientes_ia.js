@@ -198,6 +198,59 @@ async function entender(cv, texto, c) {
   });
 }
 
+// ---------- a IA escreve a resposta (com os dados reais que o sistema buscou) ----------
+const PERSONA = 'Você é a atendente virtual da NR Casa Nunes Rocha, loja de móveis, eletrodomésticos, colchões, cama-mesa-banho, confecções e utilidades no interior de Minas Gerais. '
+  + 'Escreva como uma vendedora simpática e prestativa conversando no WhatsApp: português do Brasil, frases curtas, tom acolhedor, sem formalidade excessiva. '
+  + 'Mensagens enxutas (no máximo ~12 linhas), organizadas em lista quando houver opções, *negrito* do WhatsApp só nos preços ou no que for essencial, no máximo 2 emojis. '
+  + 'REGRAS: use SOMENTE os FATOS fornecidos; nunca invente produto, preço, estoque, prazo, desconto, frete, entrega, condição de pagamento ou informação da loja; '
+  + 'preços exatamente como nos fatos; não prometa reserva nem desconto; não peça dados pessoais; '
+  + 'se o cliente quiser comprar, reservar, negociar, reclamar, falar de entrega/assistência, ou perguntar algo que os fatos não respondem, diga que vai chamar uma pessoa da loja e marque chamar_pessoa=true. Responda só JSON.';
+function valorBR(s) { s = String(s).trim(); if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, ''); return parseFloat(s); }
+async function redigir({ cv, texto, situacao, fatos, valores, padrao, nomeContato }) {
+  const cfg = deps.grokCfg();
+  if (!cfg || !cfg.apiKey) return { texto: padrao };
+  const hist = cv.hist.slice(-10, -1).map(h => (h.de === 'cliente' ? 'Cliente: ' : 'Loja: ') + h.t).join('\n');
+  try {
+    const r = await deps.grok.perguntarJson(cfg, {
+      system: PERSONA,
+      texto: 'Informações da loja:\n' + (cfgC().loja || '(não cadastradas)') + '\n\nNome do contato no WhatsApp: ' + (nomeContato || '(desconhecido)')
+        + '\n\nConversa até agora:\n' + (hist || '(início da conversa)') + '\n\nÚltima mensagem do cliente: "' + texto + '"'
+        + '\n\nSITUAÇÃO: ' + situacao + '\n\nFATOS (JSON):\n' + JSON.stringify(fatos)
+        + '\n\nResponda {"resposta":"mensagem para o cliente","chamar_pessoa":false}',
+    });
+    const t = String(r.resposta || '').trim();
+    if (!t) return { texto: padrao };
+    const citados = [...t.matchAll(/R\$\s*([\d.,]+\d)/g)].map(m => valorBR(m[1]));
+    const ruim = citados.find(v => !(valores || []).some(x => Math.abs(x - v) < 0.011));
+    if (ruim !== undefined) { deps.registrar('aviso', 'IA de clientes citou R$ ' + ruim + ' que não está nos dados — enviei a resposta padrão'); return { texto: padrao }; }
+    return { texto: t, chamarPessoa: r.chamar_pessoa === true };
+  } catch (e) { deps.registrar('erro', 'Clientes IA (resposta): ' + e.message); return { texto: padrao }; }
+}
+function fatosProdutos(termos, achados, comFaixa) {
+  const grupos = {};
+  for (const p of achados) (grupos[grupoDe(p)] = grupos[grupoDe(p)] || []).push(p);
+  const vs = achados.map(p => p.venda);
+  const resumo = Object.entries(grupos).map(([g, l]) => ({ tipo_tamanho: g, modelos: l.length, menor_preco: Math.min(...l.map(p => p.venda)), maior_preco: Math.max(...l.map(p => p.venda)) }));
+  const opcoes = espalhar(achados, 8).map(p => ({ produto: nomeBonito(p.descricao), preco_a_vista: p.venda }));
+  const fatos = { procurado: termos, filtro_de_preco: comFaixa, total_com_estoque: achados.length, menor_preco: Math.min(...vs), maior_preco: Math.max(...vs), por_tamanho: resumo.length > 1 ? resumo : undefined, opcoes_para_mostrar: opcoes,
+    estoque_e_precos_de: fmtD(String(snap.base_em || '').substring(0, 10)), observacao: 'Preços à vista; a loja parcela no carnê (condições com a vendedora). Para comprar ou reservar, o cliente pode pedir para falar com uma vendedora.' };
+  const valores = vs.concat(resumo.flatMap(r => [r.menor_preco, r.maior_preco]));
+  return { fatos, valores };
+}
+function fatosCarne(c) {
+  const hoje = hojeISO();
+  const aberto = p => Math.round(Math.max(0, (p.valor || 0) - (p.recebido || 0)) * 100) / 100;
+  const parc = (c.parcelas || []).slice().sort((a, b) => a.venc.localeCompare(b.venc)).map(p => ({ vencimento: fmtD(p.venc), valor_em_aberto: aberto(p), juros_ate_agora: p.juros || 0, situacao: p.venc < hoje ? 'vencida' : 'a vencer' }));
+  const venc = parc.filter(p => p.situacao === 'vencida');
+  const total = Math.round(parc.reduce((s, p) => s + p.valor_em_aberto, 0) * 100) / 100;
+  const juros = Math.round(venc.reduce((s, p) => s + p.juros_ate_agora, 0) * 100) / 100;
+  const fatos = { titular_primeiro_nome: primeiroNome(c.nome), parcelas_vencidas: venc, proximas_parcelas: parc.filter(p => p.situacao !== 'vencida').slice(0, 6), quantidade_a_vencer: parc.length - venc.length,
+    total_em_aberto_sem_juros: total, juros_das_vencidas: juros, total_com_juros: Math.round((total + juros) * 100) / 100, posicao_de: fmtD(String(snap.base_em || '').substring(0, 10)),
+    aviso: 'Pagamentos feitos depois da data da posição podem não aparecer; o valor exato para quitar é confirmado na loja.' };
+  const valores = parc.flatMap(p => [p.valor_em_aberto, p.juros_ate_agora, Math.round((p.valor_em_aberto + p.juros_ate_agora) * 100) / 100]).concat([total, juros, fatos.total_com_juros]);
+  return { fatos, valores };
+}
+
 // ---------- atendimento ----------
 const MENU = 'Posso ajudar com:\n1️⃣ Meu carnê (parcelas)\n2️⃣ Produtos e preços\n3️⃣ Endereço e horário\n4️⃣ Falar com uma pessoa da loja';
 async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) {
@@ -229,7 +282,11 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
     }
     cv.verificado = { id: achou.id, ate: agora + 2 * 3600000 }; cv.aguardandoCpf = false; cv.tentativas = 0;
     deps.registrar('clientes', 'Carnê consultado: ' + achou.nome + ' (' + numero + ')');
-    return enviar(prefixo + 'Obrigado, ' + primeiroNome(achou.nome) + '! ✅\n\n' + textoCarne(achou));
+    const fc = fatosCarne(achou);
+    const r = await redigir({ cv, texto, nomeContato, situacao: 'O cliente confirmou o CPF e quer saber do carnê. Agradeça pelo primeiro nome, mostre as parcelas vencidas (com juros) e as próximas de forma organizada, o total em aberto, e o aviso da data da posição. Ofereça ajuda (ex.: falar com a loja para pagar ou negociar).', fatos: fc.fatos, valores: fc.valores, padrao: 'Obrigado, ' + primeiroNome(achou.nome) + '! ✅\n\n' + textoCarne(achou) });
+    await enviar(prefixo + r.texto);
+    if (r.chamarPessoa) return chamarPessoa(jid, numero, texto, cv, nomeContato, enviarFn);
+    return;
   }
 
   // atalhos do menu
@@ -246,7 +303,13 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
     if (horasDesde(snap.recebido_em) > 72) { deps.registrar('aviso', 'Clientes IA: dados do InterNews com mais de 3 dias — carnê não informado'); return enviar(prefixo + 'Estou sem os dados atualizados do carnê agora. Vou chamar uma pessoa da loja para te passar certinho. 🙏').then(() => chamarPessoa(jid, numero, texto, cv, nomeContato, enviarFn)); }
     if (!clientesDoFone.length) return enviar(prefixo + 'Não encontrei carnê em aberto para este número de WhatsApp. Se o seu cadastro estiver com outro telefone, uma pessoa da loja pode te ajudar — quer que eu chame? (responda 4)');
     const ver = cv.verificado && cv.verificado.ate > agora && clientesDoFone.find(x => x.id === cv.verificado.id);
-    if (ver) return enviar(prefixo + textoCarne(ver));
+    if (ver) {
+      const fc = fatosCarne(ver);
+      const r = await redigir({ cv, texto, nomeContato, situacao: 'Cliente já verificado perguntando do carnê. Responda exatamente o que ele perguntou (ex.: só a próxima parcela, ou o total), usando os fatos.', fatos: fc.fatos, valores: fc.valores, padrao: textoCarne(ver) });
+      await enviar(prefixo + r.texto);
+      if (r.chamarPessoa) return chamarPessoa(jid, numero, texto, cv, nomeContato, enviarFn);
+      return;
+    }
     cv.aguardandoCpf = true;
     return enviar(prefixo + 'Para sua segurança, me confirme o *CPF do titular* do carnê (só os números).');
   }
@@ -257,18 +320,31 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
     if (pmin) achados = achados.filter(p => p.venda >= pmin);
     if (pmax) achados = achados.filter(p => p.venda <= pmax);
     deps.registrar('clientes', 'Produto "' + termos + '"' + (pmin || pmax ? ' (' + (pmin || '') + '-' + (pmax || '') + ')' : '') + ' para ' + numero + ': ' + achados.length + ' resultado(s)');
-    if (!achados.length) return enviar(prefixo + 'Não encontrei *' + termos + '*' + (pmax || pmin ? ' nessa faixa de preço' : '') + ' com estoque agora. 😕\nUma vendedora pode ver modelos parecidos ou encomenda — quer que eu chame? (responda *4*)');
-    return enviar(prefixo + textoProdutos(termos, achados, !!(pmin || pmax)));
+    const padraoNada = 'Não encontrei *' + termos + '*' + (pmax || pmin ? ' nessa faixa de preço' : '') + ' com estoque agora. 😕\nUma vendedora pode ver modelos parecidos ou encomenda — quer que eu chame? (responda *4*)';
+    let r;
+    if (!achados.length) r = await redigir({ cv, texto, nomeContato, situacao: 'O cliente procurou um produto e NÃO há nada com estoque que corresponda' + (pmax || pmin ? ' nessa faixa de preço' : '') + '. Diga isso com gentileza, sugira mudar a busca (outro tamanho/faixa) ou falar com uma vendedora que pode ver encomenda.', fatos: { procurado: termos, preco_min: pmin || undefined, preco_max: pmax || undefined, encontrados: 0 }, valores: [pmin, pmax].filter(Boolean), padrao: padraoNada });
+    else {
+      const fp = fatosProdutos(termos, achados, !!(pmin || pmax));
+      const generico = !(pmin || pmax) && achados.length > 8 && fp.fatos.por_tamanho && semAcento(termos).split(/\s+/).filter(Boolean).length <= 1;
+      r = await redigir({ cv, texto, nomeContato, fatos: fp.fatos, valores: fp.valores, padrao: textoProdutos(termos, achados, !!(pmin || pmax)),
+        situacao: generico ? 'Pergunta genérica com muitas opções. Diga quantas opções há, resuma por tipo/tamanho com a faixa de preço de cada um (por_tamanho) e pergunte qual tamanho e até quanto quer gastar. NÃO liste modelos ainda.'
+          : 'Mostre de 3 a 6 opções de opcoes_para_mostrar (nome do produto e preço à vista), organizadas do mais em conta ao mais caro, diga quantas opções existem no total e a faixa de preço, e faça uma pergunta para ajudar a escolher (ex.: marca, medida, orçamento). Lembre que parcela no carnê.' });
+    }
+    await enviar(prefixo + r.texto);
+    if (r.chamarPessoa) return chamarPessoa(jid, numero, texto, cv, nomeContato, enviarFn);
+    return;
   }
   if (ic === 'atendente' || intent.precisa_pessoa) {
     await enviar(prefixo + 'Certo! Vou chamar uma pessoa da loja para continuar com você. Aguarde um instante, por favor. 🙏');
     return chamarPessoa(jid, numero, texto, cv, nomeContato, enviarFn);
   }
-  if ((ic === 'loja' || ic === 'saudacao' || ic === 'outro') && intent.resposta) {
-    return enviar(prefixo + String(intent.resposta).trim() + (ic === 'saudacao' ? '\n\n' + MENU : ''));
-  }
-  if (ic === 'loja') return enviar(prefixo + (c.loja ? c.loja : 'Vou chamar uma pessoa da loja para te informar. 🙏'));
-  return enviar(prefixo + 'Olá' + (nomeContato ? ', ' + primeiroNome(nomeContato) : '') + '! Sou a atendente virtual da NR Casa. 😊\n' + MENU);
+  const padraoOla = 'Olá' + (nomeContato ? ', ' + primeiroNome(nomeContato) : '') + '! Sou a atendente virtual da NR Casa. 😊\n' + MENU;
+  const sit = ic === 'saudacao' ? 'O cliente cumprimentou ou iniciou a conversa. Cumprimente (pelo primeiro nome do contato, se houver), apresente-se como atendente virtual da NR Casa e diga em que pode ajudar: ver o carnê/parcelas, produtos e preços, endereço e horário, ou chamar uma pessoa da loja.'
+    : ic === 'loja' ? 'Pergunta sobre a loja (endereço, horário, telefone, formas de pagamento...). Responda só com as informações da loja; se não estiverem lá, diga que vai chamar uma pessoa.'
+    : 'Mensagem que não é sobre carnê nem produto específico. Responda com gentileza usando só as informações da loja; se não souber, ofereça chamar uma pessoa (chamar_pessoa=true se o cliente quiser ou se for algo que só a loja resolve).';
+  const r = await redigir({ cv, texto, nomeContato, situacao: sit, fatos: { informacoes_da_loja: c.loja || '' }, valores: [], padrao: ic === 'loja' && c.loja ? c.loja : (intent.resposta ? String(intent.resposta).trim() + (ic === 'saudacao' ? '\n\n' + MENU : '') : padraoOla) });
+  await enviar(prefixo + r.texto);
+  if (r.chamarPessoa) return chamarPessoa(jid, numero, texto, cv, nomeContato, enviarFn);
 }
 
 async function chamarPessoa(jid, numero, texto, cv, nomeContato, enviarFn) {
