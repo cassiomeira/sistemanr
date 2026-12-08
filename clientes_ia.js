@@ -228,7 +228,10 @@ async function redigir({ cv, texto, situacao, fatos, valores, padrao, nomeContat
     const t = String(r.resposta || '').trim();
     if (!t) return { texto: padrao };
     const citados = [...t.matchAll(/R\$\s*([\d.,]+\d)/g)].map(m => valorBR(m[1]));
-    const ruim = citados.find(v => !(valores || []).some(x => Math.abs(x - v) < 0.011));
+    // valores que o próprio cliente escreveu (ex.: "até 1500") também podem ser repetidos
+    const doCliente = cv.hist.filter(h => h.de === 'cliente').flatMap(h => [...String(h.t).matchAll(/\d[\d.,]*/g)].map(m => valorBR(m[0])).filter(v => !isNaN(v)));
+    const permitidos = (valores || []).concat(doCliente);
+    const ruim = citados.find(v => !permitidos.some(x => Math.abs(x - v) < 0.011));
     if (ruim !== undefined) { deps.registrar('aviso', 'IA de clientes citou R$ ' + ruim + ' que não está nos dados — enviei a resposta padrão'); return { texto: padrao }; }
     return { texto: t, chamarPessoa: r.chamar_pessoa === true };
   } catch (e) { deps.registrar('erro', 'Clientes IA (resposta): ' + e.message); return { texto: padrao }; }
