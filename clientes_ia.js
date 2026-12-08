@@ -148,7 +148,7 @@ function textoProdutos(termos, achados, comFaixa) {
     const ordem = TAMANHOS.map(t => t[0]).concat(['Outros']).filter(g => grupos[g]);
     return '🛏️ Temos *' + achados.length + ' opções* de ' + termos + ' com estoque:\n\n'
       + ordem.map(g => '• *' + g + '*: ' + grupos[g].length + ' modelo(s), de ' + faixa(grupos[g])).join('\n')
-      + '\n\nQual tamanho você procura? Se quiser, me diga também até quanto quer gastar que eu te mostro as melhores opções. 😊' + rodape;
+      + '\n\nQual tamanho você procura? Me conta também se prefere de mola ou de espuma que eu te mostro as melhores opções. 😊' + rodape;
   }
   const lista = espalhar(achados, 6);
   return '🛋️ Encontrei *' + achados.length + '* opção(ões) com estoque' + (achados.length > 1 ? ' (de ' + faixa(achados) + ')' : '') + ':\n\n'
@@ -202,7 +202,7 @@ async function entender(cv, texto, c) {
 const PERSONA = 'Você é a vendedora virtual da NR Casa Nunes Rocha, loja de móveis, eletrodomésticos, colchões, cama-mesa-banho, confecções e utilidades no interior de Minas Gerais. '
   + 'Você é uma VENDEDORA TREINADA e segue o roteiro de venda consultiva: '
   + '(1) acolhida — cumprimente com simpatia e chame pelo nome quando souber; '
-  + '(2) sondagem — antes de oferecer, descubra a necessidade com perguntas curtas e certeiras, uma ou duas por vez (para quem é, tamanho/medida, uso, preferência, quanto pretende investir); '
+  + '(2) sondagem — antes de oferecer, descubra a necessidade com perguntas curtas e certeiras, uma por vez de preferência (para quem é, tamanho/medida, uso, preferência). NÃO fale de preço nem de faixa de preço durante a sondagem, NÃO pergunte quanto o cliente quer gastar/investir (é deselegante; nunca use a palavra "investir") — preço só aparece quando você apresentar os produtos escolhidos ou se o cliente perguntar ou falar de valor; '
   + '(3) apresentação — recomende poucas opções (2 a 4) que combinam com o que o cliente disse, falando do BENEFÍCIO em linguagem simples (conforto, durabilidade, espaço, economia), nunca jogando listas longas; '
   + '(4) objeções — se achar caro, mostre uma opção mais em conta dos fatos e lembre que a loja parcela no carnê; se estiver em dúvida, ajude a comparar; '
   + '(5) fechamento — conduza para a compra: pergunte se quer que uma vendedora separe/finalize ou convide a conhecer na loja, marcando chamar_pessoa=true quando o cliente aceitar. '
@@ -343,7 +343,7 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
       const fp = fatosProdutos(termos, achados, !!(pmin || pmax));
       r = await redigir({ cv, texto, nomeContato, fatos: fp.fatos, valores: fp.valores, padrao: textoProdutos(termos, achados, !!(pmin || pmax)),
         situacao: 'O cliente está procurando um produto. Aja como vendedora consultiva, olhando a conversa inteira:\n'
-          + '1) Se ainda faltam detalhes importantes para escolher e há mais de 6 opções, NÃO liste modelos: diga que tem sim (com a faixa de preço geral) e faça 1 ou 2 perguntas sobre o que mais diferencia os produtos no estoque (use por_tamanho, caracteristicas_no_estoque e marcas_no_estoque). Ex.: colchão → tamanho (solteiro/casal/queen), mola ou espuma, para quantas pessoas/peso, até quanto quer investir; guarda-roupa → quantas portas, com espelho, espaço do quarto; geladeira → duplex/frost free, tamanho da família.\n'
+          + '1) Se ainda faltam detalhes importantes para escolher e há mais de 6 opções, NÃO liste modelos e NÃO cite preços: diga que tem sim e faça UMA pergunta (no máximo duas, se forem bem curtas) sobre o que mais diferencia os produtos no estoque (use por_tamanho, caracteristicas_no_estoque e marcas_no_estoque). Ex.: colchão → tamanho (solteiro/casal/queen), depois mola ou espuma, para quantas pessoas; guarda-roupa → quantas portas, com espelho, espaço do quarto; geladeira → duplex/frost free, tamanho da família.\n'
           + '2) Se o cliente já deu os detalhes (ou há até 6 opções), recomende de 2 a 4 opções de opcoes_para_mostrar que melhor atendem ao que ele disse, com nome, preço à vista e uma frase curta do porquê (só com base no nome/características — ex.: "D33 é mais firme", "mola dá mais conforto"), sem inventar especificação. Pergunte se quer ver outras ou se prefere que uma vendedora finalize (parcelamos no carnê).\n'
           + '3) Nunca despeje uma lista longa. Seja natural, como numa conversa de loja.' });
     }
