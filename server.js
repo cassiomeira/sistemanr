@@ -19,6 +19,16 @@ const crypto = require('crypto');
 const sessions = new Map();
 function genToken() { return crypto.randomBytes(32).toString('hex'); }
 
+// === PONTE INTERNEWS → ATENDIMENTO DE CLIENTES (sem login; protegida pela chave da ponte) ===
+app.post('/ponte/internews', express.raw({ type: '*/*', limit: '80mb' }), (req, res) => {
+  try {
+    const chave = String(require('./whatsapp').lerConfig().ponte_chave || '');
+    const veio = String(req.headers['x-chave-ponte'] || '');
+    if (!chave || veio.length !== chave.length || !crypto.timingSafeEqual(Buffer.from(veio), Buffer.from(chave))) return res.status(403).json({ error: 'chave inválida' });
+    res.json(require('./clientes_ia').receberSnapshot(req.body));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
 // === LOGIN (sem auth) ===
 app.post('/api/login', (req, res) => {
   const { username, senha } = req.body;
@@ -1555,6 +1565,34 @@ async function enviarAlertasWhatsApp(completo) {
 }
 app.post('/api/ia/alertas-whatsapp', adminOnly, async (req, res) => {
   try { res.json(await enviarAlertasWhatsApp(true)); } catch (e) { res.json({ error: e.message }); }
+});
+
+// === ATENDIMENTO DE CLIENTES (IA) ===
+const clientesIA = require('./clientes_ia');
+app.get('/api/clientes-ia/status', adminOnly, (req, res) => {
+  const c = whatsapp.lerConfig();
+  res.json({ snapshot: clientesIA.info(), modo: c.clientes_modo || 'desligado', teste: c.clientes_teste || [], loja: c.clientes_loja_info || '', aviso: c.clientes_aviso_numero || '', temChave: !!c.ponte_chave });
+});
+app.post('/api/clientes-ia/config', adminOnly, (req, res) => {
+  const b = req.body || {}, novo = {};
+  if (['desligado', 'teste', 'todos'].includes(b.modo)) novo.clientes_modo = b.modo;
+  if (Array.isArray(b.teste)) novo.clientes_teste = b.teste.map(x => String(x).replace(/\D/g, '')).filter(x => x.length >= 10).slice(0, 30);
+  if (b.loja !== undefined) novo.clientes_loja_info = String(b.loja || '').slice(0, 3000);
+  if (b.aviso !== undefined) novo.clientes_aviso_numero = String(b.aviso || '').replace(/\D/g, '');
+  let chave = null;
+  if (b.gerar_chave) { chave = crypto.randomBytes(24).toString('hex'); novo.ponte_chave = chave; }
+  whatsapp.salvarConfig(novo);
+  db.addAuditLog(req.emp, req.user.nome, 'alterou', 'WhatsApp', 'Atendimento de clientes: ' + JSON.stringify(Object.assign({}, novo, { ponte_chave: chave ? '(nova chave)' : undefined })));
+  res.json({ ok: true, chave });
+});
+// Simula uma conversa (sem WhatsApp): mostra o que o robô responderia a um cliente com esse número
+app.post('/api/clientes-ia/simular', adminOnly, async (req, res) => {
+  try {
+    const saida = [];
+    const numero = String(req.body.numero || '').replace(/\D/g, '');
+    await clientesIA.atender({ jid: 'simulacao-' + numero, numero, texto: String(req.body.texto || 'oi'), nomeContato: '', simulado: false, enviarFn: t => saida.push(t) });
+    res.json({ respostas: saida });
+  } catch (e) { res.json({ error: e.message }); }
 });
 
 app.post('/api/telegram/testar', adminOnly, async (req, res) => {

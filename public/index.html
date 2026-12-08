@@ -1157,6 +1157,30 @@
                     <div id="wa-log" style="font-size:12px;max-height:220px;overflow:auto;background:var(--bg3);border-radius:8px;padding:8px;color:var(--text2)">—</div>
                 </div>
             </div>
+            <div class="panel" style="margin-bottom:20px" id="painelClientesIA">
+                <h3><i class="fas fa-headset"></i> Atendimento de clientes pela IA (WhatsApp)</h3>
+                <p class="config-desc">O robô responde clientes da NR Casa no WhatsApp: <b>carnê</b> (só depois de confirmar o CPF do titular, e só para o telefone cadastrado no InterNews), <b>produtos e preços</b> com estoque e <b>endereço/horário</b>. O resto ele passa para uma pessoa e fica 2h em silêncio na conversa (também fica quieto quando alguém da loja responde pelo celular). Os dados vêm da cópia do InterNews no PC da loja.</p>
+                <div class="form-grid mt-20" style="grid-template-columns:1fr 1fr">
+                    <div class="form-group"><label>Quem a IA atende</label><select id="cli-modo"><option value="desligado">Desligado</option><option value="teste">Só os números de teste abaixo</option><option value="todos">Todos os clientes (números não autorizados)</option></select></div>
+                    <div class="form-group"><label>Avisar atendimento neste número (vazio = 1º autorizado)</label><input type="text" id="cli-aviso" placeholder="5538999999999"></div>
+                    <div class="form-group"><label>Números de teste (um por linha)</label><textarea id="cli-teste" rows="3" placeholder="5538999990001"></textarea></div>
+                    <div class="form-group"><label>Informações da loja (a IA só responde com isto)</label><textarea id="cli-loja" rows="3" placeholder="Endereço, horário, telefone, se entrega, formas de pagamento..."></textarea></div>
+                </div>
+                <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+                    <button type="button" class="btn btn-primary" onclick="NR.cliSalvar()"><i class="fas fa-save"></i> Salvar</button>
+                    <button type="button" class="btn btn-secondary" onclick="NR.cliCarregar()"><i class="fas fa-sync"></i> Atualizar</button>
+                    <span id="cli-snap" style="font-size:12px;color:var(--text2)"></span>
+                </div>
+                <div style="margin-top:14px;padding:10px;border-radius:8px;background:var(--bg3)">
+                    <b style="font-size:13px">Simular conversa</b> <span style="font-size:12px;color:var(--text2)">(não manda nada no WhatsApp; no WhatsApp, um número autorizado pode testar escrevendo <code>#cliente 38999999999 mensagem</code>)</span>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+                        <input type="text" id="cli-sim-num" placeholder="telefone do cliente (com DDD)" style="width:200px">
+                        <input type="text" id="cli-sim-txt" placeholder="mensagem do cliente" style="flex:1;min-width:200px">
+                        <button type="button" class="btn btn-secondary" onclick="NR.cliSimular()"><i class="fas fa-play"></i> Enviar</button>
+                    </div>
+                    <div id="cli-sim-out" style="margin-top:8px;font-size:13px;white-space:pre-wrap"></div>
+                </div>
+            </div>
             <div class="panel" style="margin-bottom:20px">
                 <h3><i class="fab fa-telegram" style="color:#2AABEE"></i> Notificações Telegram</h3>
                 <p class="config-desc">Receba avisos no Telegram: crie um bot com o @BotFather, cole o token aqui, mande uma mensagem pro bot e clique em "Detectar Chat ID".</p>

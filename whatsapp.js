@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const db = require('./database');
 const grok = require('./grok');
 const boletoLib = require('./boleto');
+const clientes = require('./clientes_ia');
 
 const dataDir = path.join(__dirname, 'data');
 const authDir = path.join(dataDir, 'whatsapp', 'auth');
@@ -718,6 +719,37 @@ async function tratarMensagem(m) {
     gruposCache[jid] = Object.assign(gruposCache[jid] || { nome: jid }, { ultima: new Date().toISOString() });
     if (!gruposCache[jid].nome || gruposCache[jid].nome === jid) { try { gruposCache[jid].nome = (await sock.groupMetadata(jid)).subject || jid; } catch (e) {} }
   }
+  // ---------- atendimento de CLIENTES da loja (conversa individual com número não autorizado) ----------
+  if (!ehGrupo && clientes.ativo()) {
+    const k = m.key;
+    if (k.fromMe) {
+      // alguém da loja respondeu à mão pelo celular: o robô fica quieto nessa conversa (e não trata como lançamento)
+      const remoto = soDigitos(([k.remoteJidAlt, k.remoteJid].find(ehPn) || '').split('@')[0]);
+      const proprio = remoto && variantesNumero(remoto).some(v => variantesNumero(estado.numero).includes(v));
+      if (!proprio && !(remoto && nomeAutorizado(remoto, false))) { clientes.pausar(jid, 2); return; }
+    } else {
+      const numCli = remetentePn(m);
+      const autor = numCli ? nomeAutorizado(numCli, false) : null;
+      let sim = null;
+      if (autor && /^#cliente\b/i.test(texto)) { const mm = texto.match(/^#cliente\s*(\+?[\d][\d\s().-]{8,}\d)?\s*([\s\S]*)$/i); sim = { numero: mm && mm[1] ? soDigitos(mm[1]) : numCli, texto: (mm && mm[2] || '').trim() || 'oi' }; }
+      if (sim || (!autor && clientes.deveAtender(numCli))) {
+        let tCli = sim ? sim.texto : texto;
+        const aud = msg.audioMessage, med = msg.imageMessage || msg.documentMessage || msg.videoMessage;
+        if (!sim && aud) {
+          try {
+            const buf = await baileys.downloadMediaMessage({ key: m.key, message: msg }, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+            const tr = await transcreverAudio(buf, (aud.mimetype || 'audio/ogg').split(';')[0].toLowerCase());
+            tCli = tr.texto || '';
+          } catch (e) { tCli = ''; }
+          if (!tCli) tCli = '(cliente mandou um áudio que não consegui entender)';
+        } else if (!sim && med && !tCli) tCli = '(cliente mandou uma foto/arquivo sem texto)';
+        if (!tCli) return;
+        try { return await clientes.atender({ jid, numero: sim ? sim.numero : numCli, texto: tCli, nomeContato: m.pushName || '', simulado: !!sim }); }
+        catch (e) { registrar('erro', 'Atendimento de cliente: ' + e.message); return; }
+      }
+    }
+  }
+
   const empresaFixa = ehGrupo ? (cfg.grupos || {})[jid] || '' : (cfg.empresa_padrao || '');
   if (ehGrupo && !empresaFixa) return; // grupo não vinculado a empresa: ignora
 
@@ -1516,8 +1548,13 @@ async function enviarAoDono(txt, rotulo) {
 }
 
 // ---------- API para o server ----------
+async function avisarEquipe(txt, numero) {
+  if (numero) { const j = await jidDoNumero(numero); if (j) return responder(j, txt); }
+  return enviarAoDono(txt, 'Aviso de cliente');
+}
 function init(d) {
   deps = d || {};
+  try { clientes.init({ dataDir: db.getDataDir ? db.getDataDir() : path.join(__dirname, 'data'), lerConfig, grokCfg, grok, responder: (jid, t) => responder(jid, t), avisarEquipe, registrar }); } catch (e) { registrar('erro', 'Atendimento de clientes: ' + e.message); }
   const cfg = lerConfig();
   if (cfg.ativo && fs.existsSync(path.join(authDir, 'creds.json'))) setTimeout(() => conectar().catch(e => registrar('erro', e.message)), 3000);
 }

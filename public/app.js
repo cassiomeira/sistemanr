@@ -4734,5 +4734,31 @@ function iaExtratoRender(){
 }
 Object.assign(window.NR,{iaPerguntar,iaAlertas,iaAlertasWhats,iaResumo,iaResumoWhats,iaExtrato});
 
+// === ATENDIMENTO DE CLIENTES (IA) — configuração ===
+async function cliCarregar(){
+  const r=await api('GET','/api/clientes-ia/status');if(!r||r.error)return;
+  document.getElementById('cli-modo').value=r.modo||'desligado';document.getElementById('cli-aviso').value=r.aviso||'';
+  document.getElementById('cli-teste').value=(r.teste||[]).join('\n');document.getElementById('cli-loja').value=r.loja||'';
+  const s=r.snapshot||{};
+  document.getElementById('cli-snap').innerHTML=s.carregado?('Dados do InterNews: <b>'+s.clientes+'</b> clientes com carnê, <b>'+s.produtos+'</b> produtos · posição de '+fD(s.base_em)+' · recebidos '+new Date(s.recebido_em).toLocaleString('pt-BR')):'<span style="color:var(--orange)">Ainda não chegaram dados do InterNews (programa da ponte no PC da loja).</span>';
+}
+async function cliSalvar(){
+  const body={modo:document.getElementById('cli-modo').value,aviso:document.getElementById('cli-aviso').value,loja:document.getElementById('cli-loja').value,
+    teste:document.getElementById('cli-teste').value.split('\n').map(x=>x.replace(/\D/g,'')).filter(x=>x.length>=10)};
+  if(body.modo==='todos'&&!confirm('A IA vai responder TODOS os clientes que mandarem mensagem para este número. Confirma?'))return;
+  const r=await api('POST','/api/clientes-ia/config',body);toast(r&&r.ok?'Atendimento de clientes salvo':'Erro ao salvar',r&&r.ok?'success':'error');cliCarregar();
+}
+async function cliSimular(){
+  const num=document.getElementById('cli-sim-num').value.replace(/\D/g,''),txt=document.getElementById('cli-sim-txt').value.trim();
+  if(num.length<10||!txt){toast('Informe telefone com DDD e a mensagem','error');return;}
+  const out=document.getElementById('cli-sim-out');out.textContent='...';
+  const r=await api('POST','/api/clientes-ia/simular',{numero:num,texto:txt});
+  out.innerHTML=r.error?'<span style="color:var(--red)">'+iaEsc(r.error)+'</span>':(r.respostas||[]).map(x=>'<div style="padding:8px;margin:6px 0;border-radius:8px;background:var(--surface2)">🤖 '+iaMd(x)+'</div>').join('')||'(sem resposta — conversa pausada para atendimento humano)';
+  document.getElementById('cli-sim-txt').value='';
+}
+(function(){const n=document.getElementById('nav-configuracoes');if(n)n.addEventListener('click',()=>setTimeout(()=>{const p=document.getElementById('painelClientesIA');if(p&&p.offsetParent!==null)cliCarregar();},300));
+  const t=document.getElementById('cli-sim-txt');if(t)t.addEventListener('keydown',e=>{if(e.key==='Enter')cliSimular();});})();
+Object.assign(window.NR,{cliCarregar,cliSalvar,cliSimular});
+
 checkAuth();
 })();
