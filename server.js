@@ -1590,8 +1590,8 @@ app.post('/api/clientes-ia/simular', adminOnly, async (req, res) => {
   try {
     const saida = [];
     const numero = String(req.body.numero || '').replace(/\D/g, '');
-    await clientesIA.atender({ jid: 'simulacao-' + numero, numero, texto: String(req.body.texto || 'oi'), nomeContato: '', simulado: false, enviarFn: t => saida.push(t) });
-    res.json({ respostas: saida });
+    const r = await clientesIA.atender({ jid: 'simulacao-' + numero, numero, texto: String(req.body.texto || 'oi'), nomeContato: '', simulado: false, enviarFn: t => saida.push(t) });
+    res.json({ respostas: saida, autor: r && r.autor === 'ia' ? 'IA (Grok)' : (saida.length ? 'texto pronto' : '') });
   } catch (e) { res.json({ error: e.message }); }
 });
 

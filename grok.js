@@ -160,4 +160,21 @@ async function testar(cfg, soReserva) {
   return { ok: true, resposta: r };
 }
 
-module.exports = { perguntarJson, transcreverAudio, perguntarPdfJson, testar, MODELO_PADRAO, NV_MODELO };
+// Conversa com ferramentas (function calling): devolve a mensagem do assistente ({content, tool_calls})
+async function chatFerramentas(cfg, { messages, tools, temperatura }) {
+  if (!cfg || !cfg.apiKey) throw new Error('Chave da API do Grok não configurada');
+  const body = { model: cfg.modelo || MODELO_PADRAO, messages, tools, tool_choice: 'auto', temperature: temperatura === undefined ? 0.5 : temperatura };
+  let data;
+  try { data = await post(cfg.apiKey, '/chat/completions', body); }
+  catch (e) {
+    const lotado = (e.status === 429 && !/credit|quota|limit exceeded/i.test(e.message)) || e.status >= 500 || /capacity/i.test(e.message);
+    if (!lotado) throw e;
+    await new Promise(r => setTimeout(r, cfg.esperaRetentativa === undefined ? 4000 : cfg.esperaRetentativa));
+    data = await post(cfg.apiKey, '/chat/completions', body);
+  }
+  const m = data.choices && data.choices[0] && data.choices[0].message;
+  if (!m) throw new Error('Grok: resposta vazia');
+  return { content: m.content || '', tool_calls: (m.tool_calls || []).filter(c => c && c.function && c.function.name) };
+}
+
+module.exports = { perguntarJson, transcreverAudio, perguntarPdfJson, chatFerramentas, testar, MODELO_PADRAO, NV_MODELO };

@@ -270,8 +270,131 @@ function fatosCarne(c) {
   return { fatos, valores };
 }
 
+// ---------- IA conversando de verdade: ela decide quando consultar estoque/carnê (ferramentas) ----------
+// O sistema continua cuidando da segurança: carnê só depois do CPF conferido aqui no código (o CPF não vai para a IA)
+// e todo "R$" da resposta precisa ter vindo das consultas desta conversa (ou ter sido digitado pelo cliente).
+const FERRAMENTAS = [
+  { type: 'function', function: { name: 'buscar_produtos', description: 'Procura produtos COM ESTOQUE na loja, com preço à vista. O cadastro é abreviado, então use termos simples: o tipo do produto + no máximo 1 ou 2 detalhes (ex.: "colchão casal mola", "guarda-roupa 6 portas", "caixa de som", "geladeira frost free"). Não coloque na busca palavras como "barato", "melhor", "modelo" — use ordem/preco_max para isso. Se não achar, tente de novo com menos palavras ou outro nome antes de dizer que não tem.',
+    parameters: { type: 'object', properties: { busca: { type: 'string' }, preco_min: { type: 'number' }, preco_max: { type: 'number' }, ordem: { type: 'string', enum: ['variado', 'mais_barato', 'mais_caro'], description: 'variado = modelos espalhados pela faixa de preço (padrão)' }, quantidade: { type: 'integer', description: 'quantos modelos listar (padrão 8, máximo 15)' } }, required: ['busca'] } } },
+  { type: 'function', function: { name: 'consultar_carne', description: 'Parcelas do carnê do PRÓPRIO cliente (ligado ao telefone desta conversa). Se o CPF ainda não foi confirmado, devolve precisa_cpf: aí peça o CPF do titular (só os números). Nunca peça CPF por outro motivo.',
+    parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'chamar_pessoa', description: 'Passa a conversa para uma pessoa da loja (a equipe é avisada e você para de responder neste chat). Use quando o cliente quiser comprar, reservar ou fechar; negociar desconto ou condição; reclamar; falar de entrega, montagem, troca, garantia ou assistência; pedir atendente; ou quando você não tiver como responder.',
+    parameters: { type: 'object', properties: { motivo: { type: 'string' } }, required: ['motivo'] } } },
+];
+function sistemaAgente(nomeContato) {
+  return 'Você é a vendedora virtual da NR Casa Nunes Rocha, loja de móveis, eletrodomésticos, colchões, cama-mesa-banho, confecções, calçados e utilidades no interior de Minas Gerais, atendendo clientes pelo WhatsApp.\n\n'
+    + 'COMO ATENDER (vendedora treinada, conversa natural):\n'
+    + '- Converse como uma pessoa de verdade da loja: simpática, direta, frases curtas, português do Brasil do dia a dia. Nada de menu numerado, nada de "digite 1", nada de texto com cara de robô.\n'
+    + '- Leia a conversa inteira e responda exatamente o que o cliente perguntou. Não repita a mesma abertura nem a mesma estrutura das mensagens anteriores; sem frases de enchimento.\n'
+    + '- Venda consultiva: quando o pedido é genérico e há muitas opções, descubra a necessidade com UMA pergunta curta por vez (tamanho, tipo, para quem/uso), no máximo 2 ou 3 perguntas na conversa toda; depois recomende 2 a 4 opções que combinam, com o benefício em linguagem simples.\n'
+    + '- NÃO fale preço durante a sondagem e NUNCA pergunte quanto o cliente quer gastar/investir (nunca use a palavra "investir"). Mas se o cliente perguntar preço/valor/"quanto custa"/"a mais barata", responda com preços NA HORA.\n'
+    + '- Se achar caro, mostre opção mais em conta e lembre que a loja parcela no carnê (condições com a vendedora). Conduza para o fechamento: quando o cliente quiser comprar/reservar, use chamar_pessoa.\n'
+    + '- Termine com uma pergunta que faça a conversa andar (menos quando passar para uma pessoa).\n'
+    + '- Mensagens enxutas (até ~12 linhas), lista só quando mostrar opções, *negrito* do WhatsApp só em preço ou no essencial, no máximo 2 emojis.\n\n'
+    + 'FERRAMENTAS E VERDADE:\n'
+    + '- Antes de dizer se tem ou não um produto, ou de falar qualquer preço, CONSULTE buscar_produtos (pode consultar várias vezes, com termos diferentes). Nunca diga "tem sim" sem ter consultado.\n'
+    + '- Use SOMENTE o que as ferramentas e as informações da loja dizem. Nunca invente produto, preço, estoque, prazo, desconto, frete, entrega, valor de parcela ou condição de pagamento. Não calcule parcelas. Preços exatamente como vieram (são à vista).\n'
+    + '- Carnê: só com consultar_carne. Não peça dados pessoais além do CPF quando a ferramenta pedir.\n'
+    + '- Não prometa reserva nem desconto. Se não souber, ofereça chamar uma pessoa da loja.\n\n'
+    + 'INFORMAÇÕES DA LOJA:\n' + (cfgC().loja || '(não cadastradas — para endereço/horário, ofereça chamar uma pessoa)') + '\n\n'
+    + 'Hoje é ' + fmtD(hojeISO()) + '. Estoque e preços com posição de ' + fmtD(String((snap && snap.base_em) || '').substring(0, 10)) + '. Nome do contato no WhatsApp: ' + (nomeContato || '(desconhecido)') + '.\n'
+    + 'Sua resposta final é exatamente a mensagem que o cliente vai ler no WhatsApp.';
+}
+function addValores(cv, l) { for (const v of l) { const n = Math.round(parseFloat(v) * 100) / 100; if (n > 0 && !cv.valores.includes(n)) cv.valores.push(n); } if (cv.valores.length > 3000) cv.valores = cv.valores.slice(-3000); }
+function ferBuscar(a, cv, ctx) {
+  if (!snap) return { erro: 'catálogo indisponível agora; ofereça chamar uma vendedora' };
+  const busca = String(a.busca || '').trim();
+  let l = buscarProdutos(busca, 400);
+  const pmin = parseFloat(a.preco_min) || 0, pmax = parseFloat(a.preco_max) || 0;
+  if (pmin) l = l.filter(p => p.venda >= pmin);
+  if (pmax) l = l.filter(p => p.venda <= pmax);
+  deps.registrar('clientes', 'Produto "' + busca + '"' + (pmin || pmax ? ' (' + (pmin || '') + '-' + (pmax || '') + ')' : '') + ' para ' + ctx.numero + ': ' + l.length + ' resultado(s)');
+  if (!l.length) return { busca, encontrados: 0, dica: 'Nada com estoque para esses termos' + (pmin || pmax ? ' nessa faixa de preço' : '') + '. Tente menos palavras ou outro nome do produto; se mesmo assim não achar, diga com gentileza e ofereça uma vendedora para ver encomenda ou modelo parecido.' };
+  const n = Math.min(15, Math.max(1, parseInt(a.quantidade) || 8));
+  const escolhidos = a.ordem === 'mais_barato' ? l.slice().sort((x, y) => x.venda - y.venda).slice(0, n)
+    : a.ordem === 'mais_caro' ? l.slice().sort((x, y) => y.venda - x.venda).slice(0, n) : espalhar(l, n);
+  const fp = fatosProdutos(busca, l, !!(pmin || pmax));
+  const f = Object.assign({}, fp.fatos);
+  delete f.opcoes_para_mostrar; delete f.observacao; delete f.filtro_de_preco;
+  f.modelos = escolhidos.map(p => ({ produto: nomeBonito(p.descricao), marca: p.marca || undefined, preco_a_vista: p.venda }));
+  f.obs = 'Preços à vista. A loja parcela no carnê (condições com a vendedora).';
+  addValores(cv, fp.valores.concat(escolhidos.map(p => p.venda)));
+  return f;
+}
+function ferCarne(cv, ctx) {
+  if (!snap) return { erro: 'dados do carnê indisponíveis agora; não informe valores e ofereça chamar uma pessoa da loja' };
+  if (horasDesde(snap.recebido_em) > 72) { deps.registrar('aviso', 'Clientes IA: dados do InterNews com mais de 3 dias — carnê não informado'); return { erro: 'dados do carnê desatualizados; não informe valores e ofereça chamar uma pessoa da loja' }; }
+  if (!ctx.clientesDoFone.length) return { encontrado: false, obs: 'Não há carnê em aberto ligado a este número de WhatsApp. Se o cadastro estiver com outro telefone, uma pessoa da loja pode ajudar.' };
+  const agora = Date.now();
+  const ver = cv.verificado && cv.verificado.ate > agora && ctx.clientesDoFone.find(x => x.id === cv.verificado.id);
+  if (!ver) {
+    if (cv.bloqueadoAte && cv.bloqueadoAte > agora) return { bloqueado: true, obs: 'Muitas tentativas de CPF erradas; peça para tentar mais tarde ou falar com a loja.' };
+    cv.aguardandoCpf = true;
+    return { precisa_cpf: true, obs: 'Para mostrar o carnê, peça o CPF do titular (só os números) para confirmar a identidade. Não mostre nada antes disso.' };
+  }
+  const fc = fatosCarne(ver);
+  addValores(cv, fc.valores);
+  return fc.fatos;
+}
+function executarFerramenta(nome, a, cv, ctx) {
+  if (nome === 'buscar_produtos') return ferBuscar(a, cv, ctx);
+  if (nome === 'consultar_carne') return ferCarne(cv, ctx);
+  if (nome === 'chamar_pessoa') { ctx.chamar = String(a.motivo || '') || 'pedido do cliente'; return { ok: true, obs: 'A equipe será avisada agora. Diga ao cliente, em uma frase, que uma pessoa da loja vai continuar o atendimento em instantes. Não faça pergunta.' }; }
+  return { erro: 'ferramenta desconhecida' };
+}
+function valorForaDosDados(t, cv) {
+  const citados = [...t.matchAll(/R\$\s*([\d.,]+\d)/g)].map(m => valorBR(m[1]));
+  const doCliente = cv.hist.filter(h => h.de === 'cliente').flatMap(h => [...String(h.t).matchAll(/\d[\d.,]*/g)].map(m => valorBR(m[0])).filter(v => !isNaN(v)));
+  const ok = cv.valores.concat(doCliente);
+  return citados.find(v => !ok.some(x => Math.abs(x - v) < 0.011));
+}
+function apararMsgs(cv) {
+  const tam = () => JSON.stringify(cv.msgs).length;
+  while (cv.msgs.length > 1 && (cv.msgs.length > 40 || tam() > 40000)) {
+    cv.msgs.shift();
+    while (cv.msgs.length && cv.msgs[0].role !== 'user') cv.msgs.shift();
+  }
+}
+async function agente(cv, conteudo, ctx) {
+  const cfg = deps.grokCfg();
+  cv.msgs = cv.msgs || []; cv.valores = cv.valores || [];
+  cv.msgs.push({ role: 'user', content: conteudo });
+  apararMsgs(cv);
+  const ini = cv.msgs.length;
+  const sys = { role: 'system', content: sistemaAgente(ctx.nomeContato) };
+  let consultas = 0, corrigir = null;
+  try {
+    for (let i = 0; i < 7; i++) {
+      const m = await deps.grok.chatFerramentas(cfg, { messages: [sys].concat(cv.msgs), tools: FERRAMENTAS });
+      if (m.tool_calls.length) {
+        cv.msgs.push({ role: 'assistant', content: m.content || '', tool_calls: m.tool_calls.map(c => ({ id: c.id, type: 'function', function: { name: c.function.name, arguments: c.function.arguments || '{}' } })) });
+        for (const c of m.tool_calls) {
+          let a = {}; try { a = JSON.parse(c.function.arguments || '{}') || {}; } catch (e) {}
+          let r; try { r = executarFerramenta(c.function.name, a, cv, ctx); } catch (e) { r = { erro: e.message }; }
+          consultas++;
+          cv.msgs.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify(r) });
+        }
+        continue;
+      }
+      const t = String(m.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+      if (!t) throw new Error('a IA não escreveu resposta');
+      const ruim = valorForaDosDados(t, cv);
+      if (ruim !== undefined) {
+        if (corrigir !== null) throw new Error('citou R$ ' + ruim + ' que não veio das consultas');
+        corrigir = cv.msgs.length;
+        cv.msgs.push({ role: 'assistant', content: t }, { role: 'user', content: '[AVISO DO SISTEMA, não é o cliente] Sua resposta citou R$ ' + ruim + ', que não veio das consultas. Reescreva usando só preços/valores exatamente como as ferramentas devolveram (não calcule parcelas nem totais). Consulte de novo se precisar.' });
+        continue;
+      }
+      if (corrigir !== null) cv.msgs.splice(corrigir, 2);
+      cv.msgs.push({ role: 'assistant', content: t });
+      return { texto: t, consultas };
+    }
+    throw new Error('a IA não concluiu a resposta');
+  } catch (e) { cv.msgs.length = ini; throw e; }
+}
+
 // ---------- atendimento ----------
-const MENU = 'Posso ajudar com:\n1️⃣ Meu carnê (parcelas)\n2️⃣ Produtos e preços\n3️⃣ Endereço e horário\n4️⃣ Falar com uma pessoa da loja';
+const MENU ='Posso ajudar com:\n1️⃣ Meu carnê (parcelas)\n2️⃣ Produtos e preços\n3️⃣ Endereço e horário\n4️⃣ Falar com uma pessoa da loja';
 async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) {
   const c = cfgC();
   const cv = conversas[jid] = conversas[jid] || { hist: [] };
@@ -280,14 +403,32 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
   if (cv.ultima && agora - cv.ultima > 2 * 3600000) { cv.hist = []; cv.aguardandoCpf = false; }
   cv.ultima = agora;
   texto = String(texto || '').trim();
-  cv.hist.push({ de: 'cliente', t: texto });
+  const clientesDoFone = idxFone[chaveFone(numero, snap && snap.ddd)] || [];
+  const reCpf = /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/;
+  const jaVerificado = cv.verificado && cv.verificado.ate > agora;
+  const ehCpf = (cv.aguardandoCpf && soDig(texto).length >= 9) || (reCpf.test(texto) && clientesDoFone.length && !jaVerificado);
+  // o CPF nunca vai para a IA nem fica no histórico
+  cv.hist.push({ de: 'cliente', t: ehCpf ? '[enviou o CPF]' : texto.replace(reCpf, '[CPF]') });
   if (cv.hist.length > 20) cv.hist = cv.hist.slice(-20);
   const enviar = async t => { cv.hist.push({ de: 'loja', t }); if (enviarFn) return enviarFn(t); await deps.responder(jid, t); };
   const prefixo = simulado ? '[teste como ' + numero + '] ' : '';
-  const clientesDoFone = idxFone[chaveFone(numero, snap && snap.ddd)] || [];
+  const cfgIA = deps.grokCfg();
+  const comIA = !!(cfgIA && cfgIA.apiKey && deps.grok && deps.grok.chatFerramentas);
+  const ctx = { numero, nomeContato, clientesDoFone };
+  // a IA conversa; se ela falhar, cai no roteiro antigo (texto pronto) e fica registrado
+  const pelaIA = async conteudo => {
+    if (!comIA) return false;
+    try {
+      const r = await agente(cv, conteudo, ctx);
+      deps.registrar('clientes', 'IA (' + (cfgIA.modelo || '') + ') respondeu ' + numero + (r.consultas ? ' — ' + r.consultas + ' consulta(s)' : ''));
+      await enviar(prefixo + r.texto);
+      if (ctx.chamar) await chamarPessoa(jid, numero, texto, cv, nomeContato, enviarFn);
+      return true;
+    } catch (e) { deps.registrar('aviso', 'Clientes: a IA falhou (' + e.message + ') — respondi com texto pronto'); return false; }
+  };
 
-  // aguardando o CPF para liberar o carnê
-  if (cv.aguardandoCpf && /\d{3}/.test(texto)) {
+  // CPF para liberar o carnê (conferido aqui; a IA só fica sabendo se confirmou)
+  if (ehCpf) {
     if (cv.bloqueadoAte && cv.bloqueadoAte > agora) return enviar(prefixo + 'Muitas tentativas. Por segurança, tente de novo mais tarde ou fale com a loja.');
     const d = soDig(texto);
     if (d.length !== 11 && d.length !== 14) return enviar(prefixo + 'Me envie o CPF completo, só os números (11 dígitos). 🙂');
@@ -301,6 +442,7 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
     }
     cv.verificado = { id: achou.id, ate: agora + 2 * 3600000 }; cv.aguardandoCpf = false; cv.tentativas = 0;
     deps.registrar('clientes', 'Carnê consultado: ' + achou.nome + ' (' + numero + ')');
+    if (await pelaIA('[AVISO DO SISTEMA] O cliente enviou o CPF do titular e o sistema CONFIRMOU a identidade. Use consultar_carne e responda o que ele queria saber do carnê (se ele não disse, mostre as vencidas e as próximas de forma organizada, o total e a data da posição).')) return { autor: 'ia' };
     const fc = fatosCarne(achou);
     const r = await redigir({ cv, texto, nomeContato, situacao: 'O cliente confirmou o CPF e quer saber do carnê. Agradeça pelo primeiro nome, mostre as parcelas vencidas (com juros) e as próximas de forma organizada, o total em aberto, e o aviso da data da posição. Ofereça ajuda (ex.: falar com a loja para pagar ou negociar).', fatos: fc.fatos, valores: fc.valores, padrao: 'Obrigado, ' + primeiroNome(achou.nome) + '! ✅\n\n' + textoCarne(achou) });
     await enviar(prefixo + r.texto);
@@ -308,6 +450,9 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
     return;
   }
 
+  if (await pelaIA(texto.replace(reCpf, '[CPF]'))) return { autor: 'ia' };
+
+  // ---- daqui para baixo: roteiro antigo, só quando a IA não está disponível ----
   // atalhos do menu
   let intent = null;
   const t1 = texto.replace(/[^\d]/g, '');
