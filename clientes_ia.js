@@ -76,7 +76,7 @@ const STOP = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'com', 'para', 'pra',
 const FRASES = [[/(\d+)\s*portas?\b/g, '$1p'], [/(\d+)\s*bocas?\b/g, '$1b'], [/(\d+)\s*(polegadas|pol)\b/g, '$1'], [/(\d+)\s*(kg|quilos?)\b/g, '$1k'], [/guarda[\s-]*roupas?/g, 'g roupa'], [/maquina de lavar( roupas?)?|lavadora|lava roupas?/g, 'lavad'], [/micro[\s-]*ondas/g, 'microondas'], [/ar[\s-]*condicionado/g, 'ar condic'], [/cama box|box cama/g, 'box'], [/jogo de cama/g, 'jogo cama']];
 const SINON = { geladeira: ['refrig', 'geladeira'], refrigerador: ['refrig'], televisao: ['tv'], televisor: ['tv'], tv: ['tv'], colchao: ['colchao'], colchoes: ['colchao'], travesseiro: ['travesseiro'],
   casal: ['casal', 'cas'], solteiro: ['solteiro', 'solt'], queen: ['queen', 'quee'], king: ['king'], bicicleta: ['bicic', 'bicicleta'], bike: ['bicic'], cadeira: ['cadeira', 'cad'], ventilador: ['ventil'],
-  celular: ['celular', 'smartphone'], fogao: ['fogao'], sofa: ['sofa'], armario: ['armario', 'arm'], cozinha: ['cozinha', 'coz'], tenis: ['tenis'], sapato: ['sapato', 'sapat'], microondas: ['microondas', 'micro'] };
+  celular: ['celular', 'smartphone'], fogao: ['fogao'], sofa: ['sofa'], armario: ['armario', 'arm'], cozinha: ['cozinha', 'coz'], tenis: ['tenis'], sapato: ['sapato', 'sapat'], microondas: ['microondas', 'micro'], espuma: ['espuma', 'perfilado', 'd18', 'd20', 'd23', 'd26', 'd28', 'd33', 'd40', 'd45', 'd60'], mola: ['mola', 'molas', 'pocket'] };
 function buscarProdutos(termos, limite) {
   if (!snap) return [];
   let q = semAcento(termos).replace(/[^a-z0-9 ]+/g, ' ');
@@ -199,7 +199,14 @@ async function entender(cv, texto, c) {
 }
 
 // ---------- a IA escreve a resposta (com os dados reais que o sistema buscou) ----------
-const PERSONA = 'Você é a atendente virtual da NR Casa Nunes Rocha, loja de móveis, eletrodomésticos, colchões, cama-mesa-banho, confecções e utilidades no interior de Minas Gerais. '
+const PERSONA = 'Você é a vendedora virtual da NR Casa Nunes Rocha, loja de móveis, eletrodomésticos, colchões, cama-mesa-banho, confecções e utilidades no interior de Minas Gerais. '
+  + 'Você é uma VENDEDORA TREINADA e segue o roteiro de venda consultiva: '
+  + '(1) acolhida — cumprimente com simpatia e chame pelo nome quando souber; '
+  + '(2) sondagem — antes de oferecer, descubra a necessidade com perguntas curtas e certeiras, uma ou duas por vez (para quem é, tamanho/medida, uso, preferência, quanto pretende investir); '
+  + '(3) apresentação — recomende poucas opções (2 a 4) que combinam com o que o cliente disse, falando do BENEFÍCIO em linguagem simples (conforto, durabilidade, espaço, economia), nunca jogando listas longas; '
+  + '(4) objeções — se achar caro, mostre uma opção mais em conta dos fatos e lembre que a loja parcela no carnê; se estiver em dúvida, ajude a comparar; '
+  + '(5) fechamento — conduza para a compra: pergunte se quer que uma vendedora separe/finalize ou convide a conhecer na loja, marcando chamar_pessoa=true quando o cliente aceitar. '
+  + 'Sempre termine com uma pergunta que faça a conversa andar. '
   + 'Escreva como uma vendedora simpática e prestativa conversando no WhatsApp: português do Brasil, frases curtas, tom acolhedor, sem formalidade excessiva. '
   + 'Mensagens enxutas (no máximo ~12 linhas), organizadas em lista quando houver opções, *negrito* do WhatsApp só nos preços ou no que for essencial, no máximo 2 emojis. '
   + 'REGRAS: use SOMENTE os FATOS fornecidos; nunca invente produto, preço, estoque, prazo, desconto, frete, entrega, condição de pagamento ou informação da loja; '
@@ -231,8 +238,14 @@ function fatosProdutos(termos, achados, comFaixa) {
   for (const p of achados) (grupos[grupoDe(p)] = grupos[grupoDe(p)] || []).push(p);
   const vs = achados.map(p => p.venda);
   const resumo = Object.entries(grupos).map(([g, l]) => ({ tipo_tamanho: g, modelos: l.length, menor_preco: Math.min(...l.map(p => p.venda)), maior_preco: Math.max(...l.map(p => p.venda)) }));
-  const opcoes = espalhar(achados, 8).map(p => ({ produto: nomeBonito(p.descricao), preco_a_vista: p.venda }));
-  const fatos = { procurado: termos, filtro_de_preco: comFaixa, total_com_estoque: achados.length, menor_preco: Math.min(...vs), maior_preco: Math.max(...vs), por_tamanho: resumo.length > 1 ? resumo : undefined, opcoes_para_mostrar: opcoes,
+  const opcoes = espalhar(achados, 12).map(p => ({ produto: nomeBonito(p.descricao), marca: p.marca || undefined, preco_a_vista: p.venda }));
+  // características que aparecem nos produtos encontrados (para a vendedora saber o que perguntar)
+  const ignora = new Set(semAcento(termos).split(/[^a-z0-9]+/).concat(['de', 'da', 'do', 'com', 'para', 'sem', 'e']));
+  const cont = {};
+  for (const p of achados) for (const w of new Set(nomeBonito(p.descricao).split(/\s+/))) { const k = semAcento(w); if (k.length >= 2 && !ignora.has(k) && !/^\d{4,}$/.test(k)) cont[w] = (cont[w] || 0) + 1; }
+  const caracteristicas = Object.entries(cont).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 25).map(([w, n]) => w + ' (' + n + ')');
+  const marcas = Object.entries(achados.reduce((m, p) => { if (p.marca) m[p.marca] = (m[p.marca] || 0) + 1; return m; }, {})).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([m, n]) => m + ' (' + n + ')');
+  const fatos = { procurado: termos, filtro_de_preco: comFaixa, total_com_estoque: achados.length, menor_preco: Math.min(...vs), maior_preco: Math.max(...vs), por_tamanho: resumo.length > 1 ? resumo : undefined, caracteristicas_no_estoque: caracteristicas, marcas_no_estoque: marcas, opcoes_para_mostrar: opcoes,
     estoque_e_precos_de: fmtD(String(snap.base_em || '').substring(0, 10)), observacao: 'Preços à vista; a loja parcela no carnê (condições com a vendedora). Para comprar ou reservar, o cliente pode pedir para falar com uma vendedora.' };
   const valores = vs.concat(resumo.flatMap(r => [r.menor_preco, r.maior_preco]));
   return { fatos, valores };
@@ -325,10 +338,11 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
     if (!achados.length) r = await redigir({ cv, texto, nomeContato, situacao: 'O cliente procurou um produto e NÃO há nada com estoque que corresponda' + (pmax || pmin ? ' nessa faixa de preço' : '') + '. Diga isso com gentileza, sugira mudar a busca (outro tamanho/faixa) ou falar com uma vendedora que pode ver encomenda.', fatos: { procurado: termos, preco_min: pmin || undefined, preco_max: pmax || undefined, encontrados: 0 }, valores: [pmin, pmax].filter(Boolean), padrao: padraoNada });
     else {
       const fp = fatosProdutos(termos, achados, !!(pmin || pmax));
-      const generico = !(pmin || pmax) && achados.length > 8 && fp.fatos.por_tamanho && semAcento(termos).split(/\s+/).filter(Boolean).length <= 1;
       r = await redigir({ cv, texto, nomeContato, fatos: fp.fatos, valores: fp.valores, padrao: textoProdutos(termos, achados, !!(pmin || pmax)),
-        situacao: generico ? 'Pergunta genérica com muitas opções. Diga quantas opções há, resuma por tipo/tamanho com a faixa de preço de cada um (por_tamanho) e pergunte qual tamanho e até quanto quer gastar. NÃO liste modelos ainda.'
-          : 'Mostre de 3 a 6 opções de opcoes_para_mostrar (nome do produto e preço à vista), organizadas do mais em conta ao mais caro, diga quantas opções existem no total e a faixa de preço, e faça uma pergunta para ajudar a escolher (ex.: marca, medida, orçamento). Lembre que parcela no carnê.' });
+        situacao: 'O cliente está procurando um produto. Aja como vendedora consultiva, olhando a conversa inteira:\n'
+          + '1) Se ainda faltam detalhes importantes para escolher e há mais de 6 opções, NÃO liste modelos: diga que tem sim (com a faixa de preço geral) e faça 1 ou 2 perguntas sobre o que mais diferencia os produtos no estoque (use por_tamanho, caracteristicas_no_estoque e marcas_no_estoque). Ex.: colchão → tamanho (solteiro/casal/queen), mola ou espuma, para quantas pessoas/peso, até quanto quer investir; guarda-roupa → quantas portas, com espelho, espaço do quarto; geladeira → duplex/frost free, tamanho da família.\n'
+          + '2) Se o cliente já deu os detalhes (ou há até 6 opções), recomende de 2 a 4 opções de opcoes_para_mostrar que melhor atendem ao que ele disse, com nome, preço à vista e uma frase curta do porquê (só com base no nome/características — ex.: "D33 é mais firme", "mola dá mais conforto"), sem inventar especificação. Pergunte se quer ver outras ou se prefere que uma vendedora finalize (parcelamos no carnê).\n'
+          + '3) Nunca despeje uma lista longa. Seja natural, como numa conversa de loja.' });
     }
     await enviar(prefixo + r.texto);
     if (r.chamarPessoa) return chamarPessoa(jid, numero, texto, cv, nomeContato, enviarFn);
