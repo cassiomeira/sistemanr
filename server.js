@@ -41,6 +41,30 @@ app.use('/api', (req, res, next) => {
 
 function adminOnly(req, res, next) { if (req.user.role !== 'admin') return res.status(403).json({ error: 'Acesso negado' }); next(); }
 
+// === TRAVA DE LANÇAMENTOS SUSPEITOS ===
+// Antes de gravar, procura sinais de erro (repetido, parcela paga 2x, valor fora do padrão, empresa trocada...).
+// Achou → 409 com a lista; a tela pergunta e reenvia com _confirmar_trava=true (fica registrado na auditoria).
+const trava = require('./trava');
+trava.init({ query: (slug, sql, params) => db.query_raw(slug, sql, params), empresas: () => db.getEmpresas() });
+function barrarSeSuspeito(req, res, tipo, item, opt) {
+  const confirmado = req.body && req.body._confirmar_trava;
+  if (req.body) delete req.body._confirmar_trava;
+  let suspeitas = [];
+  try { suspeitas = trava.verificar(req.emp, tipo, item, opt); } catch (e) { console.error('Erro na trava:', e.message); return false; }
+  if (!suspeitas.length) return false;
+  if (confirmado) {
+    db.addAuditLog(req.emp, req.user.nome, 'confirmou alerta', tipo === 'conta' ? 'Contas a Pagar' : 'Acerto', (item.descricao || '') + ' - ' + suspeitas.map(x => x.msg).join(' | '));
+    return false;
+  }
+  res.status(409).json({ trava: true, suspeitas, error: 'Lançamento suspeito: ' + suspeitas.map(x => x.msg).join(' ') });
+  return true;
+}
+app.post('/api/trava/verificar', (req, res) => {
+  const { tipo, item, id } = req.body || {};
+  const antes = id ? (tipo === 'conta' ? db.getContaPagarById(req.emp, id) : db.getAcertoById(req.emp, id)) : null;
+  res.json({ suspeitas: trava.verificar(req.emp, tipo === 'acerto' ? 'acerto' : 'conta', antes ? Object.assign({}, antes, item) : (item || {}), { id, antes }) });
+});
+
 // === USUÁRIOS (admin only) ===
 app.get('/api/me', (req, res) => res.json(req.user));
 app.get('/api/usuarios', adminOnly, (req, res) => res.json(db.getUsuarios()));
@@ -147,12 +171,15 @@ app.delete('/api/fiscal/:id', (req, res) => {
 app.get('/api/acerto', (req, res) => res.json(db.getAcerto(req.emp, req.query.mes)));
 app.post('/api/acerto', (req, res) => {
   const b = req.body;
+  if (barrarSeSuspeito(req, res, 'acerto', b)) return;
   const item = { id: uid(), ...b };
   db.addAcerto(req.emp, item);
   db.addAuditLog(req.emp, req.user.nome, 'criou', 'Acerto', 'ID: ' + item.id + ' - ' + b.descricao + ' - Entrada: ' + (b.entrada||0) + ' Saída: ' + (b.saida||0));
   res.json({ ok: true, id: item.id });
 });
 app.put('/api/acerto/:id', (req, res) => {
+  const antes = db.getAcertoById(req.emp, req.params.id);
+  if (antes && barrarSeSuspeito(req, res, 'acerto', Object.assign({}, antes, req.body), { id: antes.id, antes })) return;
   db.updateAcerto(req.emp, req.params.id, req.body);
   db.addAuditLog(req.emp, req.user.nome, 'alterou', 'Acerto', 'ID: ' + req.params.id + ' - ' + JSON.stringify(req.body));
   res.json({ ok: true });
@@ -213,6 +240,7 @@ app.get('/api/contas-pagar', (req, res) => res.json(db.getContasPagar(req.emp, r
 app.post('/api/contas-pagar', (req, res) => {
   const b = req.body;
   console.log('POST /contas-pagar body:', JSON.stringify({recorrente: b.recorrente, boleto_chegou: b.boleto_chegou, a_chegar: b.a_chegar}));
+  if (barrarSeSuspeito(req, res, 'conta', b)) return;
   const item = { id: uid(), ...b };
   db.addContaPagar(req.emp, item);
   db.addAuditLog(req.emp, req.user.nome, 'criou', 'Contas a Pagar', 'ID: ' + item.id + ' - ' + b.descricao + ' - R$ ' + b.valor);
@@ -278,6 +306,19 @@ function aplicarAlteracaoConta(slug, id, b, quem) {
   db.addAuditLog(slug, quem, 'alterou', 'Contas a Pagar', 'ID: ' + id + ' - ' + JSON.stringify(b));
 }
 app.put('/api/contas-pagar/:id', (req, res) => {
+  const antes = db.getContaPagarById(req.emp, req.params.id);
+  if (antes) {
+    const b = req.body || {};
+    const confirmado = b._confirmar_trava;
+    if (barrarSeSuspeito(req, res, 'conta', Object.assign({}, antes, b), { id: antes.id, antes })) return;
+    // marcar como paga gera saída no Acerto: confere se essa saída já não existe (parcela paga 2 vezes)
+    const pagando = b.pago_por && b.pago_por !== 'A Pagar' && !(antes.pago_por && antes.pago_por !== 'A Pagar') && !db.acertoJaExiste(req.emp, antes.id);
+    if (pagando) {
+      req.body._confirmar_trava = confirmado;
+      const desc = (/\(cart[aã]o\)/i.test(antes.descricao) ? 'Cartão: ' : 'Boleto: ') + (b.descricao || antes.descricao) + ' (pago por ' + b.pago_por + ')';
+      if (barrarSeSuspeito(req, res, 'acerto', { data: new Date(Date.now() - 3 * 3600000).toISOString().substring(0, 10), descricao: desc, saida: b.valor || antes.valor, entrada: 0, fornecedor: antes.fornecedor, origem_conta_pagar: antes.id, categoria: antes.categoria }, {})) return;
+    }
+  }
   aplicarAlteracaoConta(req.emp, req.params.id, req.body, req.user.nome);
   res.json({ ok: true });
 });
@@ -1735,6 +1776,7 @@ db.init().then(() => {
   whatsapp.init({
     atualizarConta: (slug, id, fields, quem) => aplicarAlteracaoConta(slug, id, fields, quem),
     criarConta: (slug, item, quem) => { db.addContaPagar(slug, item); db.addAuditLog(slug, quem, 'criou', 'Contas a Pagar', 'ID: ' + item.id + ' - ' + item.descricao + ' - R$ ' + item.valor); },
+    verificarTrava: (slug, tipo, item, opt) => { try { return trava.verificar(slug, tipo, item, opt); } catch (e) { return []; } },
     excluirConta: (slug, id, quem) => { db.delContaPagar(slug, id); db.addAuditLog(slug, quem, 'excluiu', 'Contas a Pagar', 'ID: ' + id + ' (desfeito pelo WhatsApp)'); },
   });
   // Resumo diário das contas a pagar no WhatsApp do dono (1º número autorizado)

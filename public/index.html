@@ -408,7 +408,7 @@
                 <p class="config-desc">Envie o PDF ou a foto do pedido feito ao fornecedor. A IA lê o documento e identifica fornecedor, itens e valor. O pedido fica <b>aguardando faturamento</b> até a nota chegar.</p>
                 <button class="btn btn-primary" onclick="document.getElementById('pedidoArquivoInput').click()"><i class="fas fa-file-import"></i> Selecionar PDF ou Imagem</button>
                 <input type="file" id="pedidoArquivoInput" accept="application/pdf,image/*" multiple style="display:none">
-                <span id="pedidoGeminiAviso" style="display:none;margin-left:12px;color:var(--orange);font-size:.85rem"><i class="fas fa-exclamation-triangle"></i> Configure a chave do Gemini em Configurações</span>
+                <span id="pedidoGeminiAviso" style="display:none;margin-left:12px;color:var(--orange);font-size:.85rem"><i class="fas fa-exclamation-triangle"></i> Configure a chave do Grok em Configurações → WhatsApp + IA</span>
             </div>
             <div class="panel mt-20">
                 <div class="panel-header"><h3><i class="fas fa-plus-circle"></i> Lançar Pedido Manual</h3></div>
@@ -1263,8 +1263,8 @@
             </div>
 
             <div class="panel mt-20">
-                <h3><i class="fas fa-robot"></i> IA para Leitura de Pedidos (Gemini)</h3>
-                <p class="config-desc">Usada no módulo Pedidos para ler PDF/foto dos pedidos. Crie uma chave <b>gratuita</b> em <b>aistudio.google.com</b> (basta conta Google) e cole abaixo. A chave configurada na empresa padrão vale para todas as empresas.</p>
+                <h3><i class="fas fa-robot"></i> IA reserva para Leitura de Pedidos e Boletos (Gemini)</h3>
+                <p class="config-desc"><b>A leitura agora usa o Grok</b> (a mesma chave de Configurações → WhatsApp + IA). O Gemini só é usado se o Grok não estiver configurado ou falhar — é opcional. Crie uma chave <b>gratuita</b> em <b>aistudio.google.com</b> (basta conta Google) e cole abaixo. A chave configurada na empresa padrão vale para todas as empresas.</p>
                 <form id="formGeminiCfg" class="form-grid">
                     <div class="form-group" style="grid-column:span 2"><label>Chave da API do Gemini</label><input type="password" id="cfg-gemini-key" placeholder="AIza..." autocomplete="off"></div>
                     <div class="form-group"><label>Modelo</label><input type="text" id="cfg-gemini-model" placeholder="gemini-flash-latest"></div>

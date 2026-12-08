@@ -17,7 +17,39 @@ async function api(method,path,body,empresaOverride){
   if(body)o.body=JSON.stringify(body);
   const resp=await fetch(path,o);
   if(resp.status===401){showLogin();throw new Error('unauthorized');}
+  if(resp.status===409){
+    const d=await resp.json().catch(()=>({}));
+    if(d&&d.trava){
+      // Trava de lançamento suspeito: mostra o motivo e só grava se a pessoa confirmar
+      const g=body&&body.grupo_parcela;
+      if(g&&travaConfirmadas.has(g))return api(method,path,Object.assign({},body,{_confirmar_trava:true}),empresaOverride);
+      const ok=await confirmarTrava(d.suspeitas||[],body);
+      if(!ok){toast('Não gravado — lançamento suspeito cancelado','error');const e=new Error('trava');e.trava=true;throw e;}
+      if(g)travaConfirmadas.add(g);
+      return api(method,path,Object.assign({},body||{},{_confirmar_trava:true}),empresaOverride);
+    }
+    return d;
+  }
   return resp.json();
+}
+const travaConfirmadas=new Set();
+window.addEventListener('unhandledrejection',e=>{if(e.reason&&e.reason.trava)e.preventDefault();});
+// janela de confirmação da trava (sem depender de CSS externo)
+function confirmarTrava(suspeitas,body){
+  return new Promise(resolve=>{
+    const fundo=document.createElement('div');
+    fundo.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px';
+    const caixa=document.createElement('div');
+    caixa.style.cssText='background:var(--surface,#fff);color:var(--text,#222);border:1px solid var(--red,#d9534f);max-width:560px;width:100%;border-radius:12px;padding:20px;box-shadow:0 10px 40px rgba(0,0,0,.4);font-size:14px;line-height:1.45;border-top:6px solid #d9534f';
+    const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    const titulo=body&&body.descricao?'<div style="opacity:.8;margin-bottom:8px">'+esc(body.descricao)+(body.valor||body.saida||body.entrada?' — '+fmt(body.valor||body.saida||body.entrada):'')+'</div>':'';
+    caixa.innerHTML='<div style="font-size:17px;font-weight:700;margin-bottom:6px">🚫 Trava: lançamento suspeito</div>'+titulo
+      +'<ul style="margin:6px 0 14px 18px;padding:0">'+suspeitas.map(x=>'<li style="margin-bottom:6px">'+esc(x.msg)+'</li>').join('')+'</ul>'
+      +'<div style="font-size:12px;opacity:.75;margin-bottom:14px">Se estiver certo, confirme — fica registrado na auditoria.</div>'
+      +'<div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap"><button type="button" data-r="0" class="btn btn-secondary" style="padding:8px 16px">Cancelar (não gravar)</button><button type="button" data-r="1" class="btn btn-danger" style="padding:8px 16px;background:#d9534f;color:#fff;border:0;border-radius:6px">Confirmar mesmo assim</button></div>';
+    fundo.appendChild(caixa);document.body.appendChild(fundo);
+    caixa.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{fundo.remove();resolve(b.dataset.r==='1');}));
+  });
 }
 // === AUTH ===
 document.getElementById('formLogin').addEventListener('submit',async function(e){
@@ -616,7 +648,7 @@ async function renderDashboard(){let d=await api('GET','/api/dashboard?mes='+gM(
   dc.innerHTML=caixas.map(cx=>{let cor=cx.saldo>=0?'card-green':'card-red';return'<div class="card '+cor+'"><div class="card-icon"><i class="fas fa-cash-register"></i></div><div class="card-info"><span class="card-label">'+cx.nome+'</span><span class="card-value">'+fmt(cx.saldo)+'</span></div></div>';}).join('');
 }
 // CONFIG
-async function renderConfig(){CFG=await api('GET','/api/config');if(CFG.categoriasLoja)CFG.categoriasLoja.sort((a,b)=>a.localeCompare(b));if(CFG.categoriasDrog)CFG.categoriasDrog.sort((a,b)=>a.localeCompare(b));if(CFG.fornecedores)CFG.fornecedores.sort((a,b)=>a.localeCompare(b));document.getElementById('cfg-pct-admin').value=CFG.pctAdmin;document.getElementById('cfg-pct-dono').value=CFG.pctDono;document.getElementById('cfg-pct-reserva').value=CFG.pctReserva;let t=CFG.pctAdmin+CFG.pctDono+CFG.pctReserva;document.getElementById('cfg-pct-total').value=t.toFixed(1)+'%'+(t===100?' ✓':t<100?' (falta '+(100-t).toFixed(1)+'%)':' (excede)');document.getElementById('catLojaList').innerHTML=CFG.categoriasLoja.map((c,i)=>'<div class="tag-item"><span>'+c+'</span><button class="tag-remove" onclick="NR.delCL('+i+')"><i class="fas fa-times"></i></button></div>').join('');document.getElementById('catDrogList').innerHTML=CFG.categoriasDrog.map((c,i)=>'<div class="tag-item"><span>'+c+'</span><button class="tag-remove" onclick="NR.delCD('+i+')"><i class="fas fa-times"></i></button></div>').join('');document.getElementById('fornList').innerHTML=(CFG.fornecedores||[]).map((f,i)=>'<div class="tag-item"><span>'+f+'</span><button class="tag-remove" onclick="NR.delForn('+i+')"><i class="fas fa-times"></i></button></div>').join('');populateCats();document.getElementById('cfg-gemini-key').value=CFG.gemini_api_key||'';document.getElementById('cfg-gemini-model').value=CFG.gemini_model||'';document.getElementById('cfg-fiscal-cbs').value=CFG.fiscal_cbs_aliq||'';document.getElementById('cfg-fiscal-alerta').value=CFG.fiscal_alerta_preco_pct||'';let avisoGem=document.getElementById('pedidoGeminiAviso');if(avisoGem)avisoGem.style.display=CFG.gemini_api_key?'none':'inline';document.getElementById('cfg-ftp-host').value=CFG.ftp_host||'';document.getElementById('cfg-ftp-user').value=CFG.ftp_user||'';document.getElementById('cfg-ftp-pass').value=CFG.ftp_pass||'';document.getElementById('cfg-ftp-path').value=CFG.ftp_path||'/backups';document.getElementById('cfg-google-credentials').value=CFG.google_credentials||'';document.getElementById('cfg-google-folder').value=CFG.google_folder_id||'';loadBackupStatus();}
+async function renderConfig(){CFG=await api('GET','/api/config');if(CFG.categoriasLoja)CFG.categoriasLoja.sort((a,b)=>a.localeCompare(b));if(CFG.categoriasDrog)CFG.categoriasDrog.sort((a,b)=>a.localeCompare(b));if(CFG.fornecedores)CFG.fornecedores.sort((a,b)=>a.localeCompare(b));document.getElementById('cfg-pct-admin').value=CFG.pctAdmin;document.getElementById('cfg-pct-dono').value=CFG.pctDono;document.getElementById('cfg-pct-reserva').value=CFG.pctReserva;let t=CFG.pctAdmin+CFG.pctDono+CFG.pctReserva;document.getElementById('cfg-pct-total').value=t.toFixed(1)+'%'+(t===100?' ✓':t<100?' (falta '+(100-t).toFixed(1)+'%)':' (excede)');document.getElementById('catLojaList').innerHTML=CFG.categoriasLoja.map((c,i)=>'<div class="tag-item"><span>'+c+'</span><button class="tag-remove" onclick="NR.delCL('+i+')"><i class="fas fa-times"></i></button></div>').join('');document.getElementById('catDrogList').innerHTML=CFG.categoriasDrog.map((c,i)=>'<div class="tag-item"><span>'+c+'</span><button class="tag-remove" onclick="NR.delCD('+i+')"><i class="fas fa-times"></i></button></div>').join('');document.getElementById('fornList').innerHTML=(CFG.fornecedores||[]).map((f,i)=>'<div class="tag-item"><span>'+f+'</span><button class="tag-remove" onclick="NR.delForn('+i+')"><i class="fas fa-times"></i></button></div>').join('');populateCats();document.getElementById('cfg-gemini-key').value=CFG.gemini_api_key||'';document.getElementById('cfg-gemini-model').value=CFG.gemini_model||'';document.getElementById('cfg-fiscal-cbs').value=CFG.fiscal_cbs_aliq||'';document.getElementById('cfg-fiscal-alerta').value=CFG.fiscal_alerta_preco_pct||'';let avisoGem=document.getElementById('pedidoGeminiAviso');if(avisoGem)avisoGem.style.display='none';document.getElementById('cfg-ftp-host').value=CFG.ftp_host||'';document.getElementById('cfg-ftp-user').value=CFG.ftp_user||'';document.getElementById('cfg-ftp-pass').value=CFG.ftp_pass||'';document.getElementById('cfg-ftp-path').value=CFG.ftp_path||'/backups';document.getElementById('cfg-google-credentials').value=CFG.google_credentials||'';document.getElementById('cfg-google-folder').value=CFG.google_folder_id||'';loadBackupStatus();}
 document.getElementById('formPercentuais').addEventListener('submit',async function(e){e.preventDefault();await api('PUT','/api/config',{pctAdmin:parseFloat(document.getElementById('cfg-pct-admin').value),pctDono:parseFloat(document.getElementById('cfg-pct-dono').value),pctReserva:parseFloat(document.getElementById('cfg-pct-reserva').value)});toast('Salvo!');refreshAll();});
 document.getElementById('formCatLoja').addEventListener('submit',async function(e){e.preventDefault();let v=document.getElementById('cfg-cat-loja').value.trim();if(!v)return;CFG.categoriasLoja.push(v);await api('PUT','/api/config',{categoriasLoja:CFG.categoriasLoja});document.getElementById('cfg-cat-loja').value='';toast('Adicionada!');refreshAll();});
 document.getElementById('formCatDrog').addEventListener('submit',async function(e){e.preventDefault();let v=document.getElementById('cfg-cat-drog').value.trim();if(!v)return;CFG.categoriasDrog.push(v);await api('PUT','/api/config',{categoriasDrog:CFG.categoriasDrog});document.getElementById('cfg-cat-drog').value='';toast('Adicionada!');refreshAll();});

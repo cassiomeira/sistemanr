@@ -552,6 +552,7 @@ module.exports = {
   reloadUsersDB() { initUsersDB(); },
   getDataDir() { return dataDir; },
   run_raw: run,
+  query_raw: query,
   async init() {
     SQL = await initSqlJs();
     initUsersDB();

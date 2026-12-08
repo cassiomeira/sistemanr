@@ -770,6 +770,7 @@ async function tratarMensagem(m) {
   const pend = pendentes[jid];
   if (pend && !media) {
     if (/^(cancela|cancelar|não|nao|esquece)/i.test(texto)) { delete pendentes[jid]; await responder(jid, 'Ok, cancelado.', m); return; }
+    if (pend.tipo === 'trava' && /^\s*(sim|s|pode|confirmo|confirma|lan[cç]a(r)?( mesmo assim)?)\s*[.!]*\s*$/i.test(texto)) texto = '1';
     if (pend.tipo === 'pedido_cond' && (/\d/.test(texto) || /vista/i.test(texto))) {
       delete pendentes[jid];
       const p = Object.assign({}, pend.analise.pedido || {}, { parcelas: [], condicao: /vista/i.test(texto) ? '0' : texto });
@@ -805,6 +806,11 @@ async function tratarMensagem(m) {
         if (escolha.adiantar) return executar({ jid, m, quem, slug: pend.slug, media: pend.media, padraoGrupo, analise: Object.assign({}, pend.analise, { adiantado: true }) });
         if (escolha.novo) return executar({ jid, m, quem, slug: pend.slug, media: pend.media, padraoGrupo, analise: Object.assign({}, pend.analise, { ignorarAcerto: true }) });
         return anexarNoAcerto({ jid, m, quem, slug: pend.slug, media: pend.media, acertoId: escolha.id });
+      }
+      if (pend.tipo === 'trava') {
+        if (escolha.modo === 'cancelar') { await responder(jid, 'Ok, não lancei.', m); return; }
+        registrar('aviso', 'Trava confirmada por ' + quem, { quem, empresa: pend.slug });
+        return executar({ jid, m, quem, slug: pend.slug, media: pend.media, padraoGrupo, analise: Object.assign({}, pend.analise, { ignorarTrava: true, ignorarDup: true }) });
       }
       if (pend.tipo === 'duplicado') {
         if (escolha.modo === 'cancelar') { await responder(jid, 'Ok, não lancei de novo.', m); return; }
@@ -1261,6 +1267,18 @@ async function executar({ jid, m, quem, slug, media, analise, padraoGrupo }) {
 
     const grupo = qtd > 1 ? 'grp_' + Date.now().toString(36) + crypto.randomBytes(2).toString('hex') : '';
     const descBase = analise.descricao || 'Lançamento via WhatsApp';
+    // Trava de lançamento suspeito (a mesma da tela): pergunta antes de gravar
+    if (!analise.ignorarTrava && deps.verificarTrava) {
+      const prim = { vencimento: primeiro, descricao: qtd > 1 ? descBase + ' (1/' + qtd + ')' : descBase, valor: valorParc, fornecedor: comp.fornecedor, categoria: comp.categoria, grupo_parcela: grupo, linha_digitavel: analise.ehBoleto ? analise.ehBoleto.linha || '' : '' };
+      let susp = deps.verificarTrava(slug, 'conta', prim, {});
+      if (analise.ignorarDup) susp = susp.filter(x => x.regra !== 'repetido');
+      if (susp.length) {
+        pendentes[jid] = { tipo: 'trava', opcoes: [{ modo: 'seguir' }, { modo: 'cancelar' }], slug, media, analise, quando: Date.now() };
+        registrar('aviso', 'Trava: ' + nomeEmp + ' — ' + descBase + ' ' + fmtV(valorParc) + ': ' + susp.map(x => x.msg).join(' | '), { quem, empresa: slug });
+        await responder(jid, '🚫 *Trava* — não lancei ainda. ' + descBase + ' (' + fmtV(valorParc) + ', ' + nomeEmp + '):\n' + susp.map(x => '• ' + x.msg).join('\n') + '\n1. Lançar mesmo assim (responda "sim")\n2. Cancelar', m);
+        return;
+      }
+    }
     const ids = [];
     for (let i = 0; i < qtd; i++) {
       const item = {

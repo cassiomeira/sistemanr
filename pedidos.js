@@ -1,4 +1,5 @@
-// Módulo IA (Gemini, camada gratuita): lê PDF/imagem de pedidos de compra e boletos escaneados
+// Módulo IA: lê PDF/imagem de pedidos de compra e boletos escaneados.
+// Usa o Grok (mesma chave do WhatsApp); o Gemini só entra se o Grok não estiver configurado ou falhar.
 const db = require('./database');
 const boleto = require('./boleto');
 
@@ -68,6 +69,27 @@ async function chamarGemini(slug, buffer, mimeType, prompt) {
   return { error: erroSobrecarga || ultimoErro || 'Não foi possível consultar a API do Gemini.' };
 }
 
+// Grok primeiro (chave de Configurações → WhatsApp + IA); se faltar chave ou der erro, tenta o Gemini (se houver chave)
+async function chamarIA(slug, buffer, mimeType, prompt) {
+  let erroGrok = '';
+  try {
+    const grok = require('./grok');
+    const cfg = require('./whatsapp').grokCfg();
+    if (cfg && cfg.apiKey) {
+      let r;
+      if (mimeType === 'application/pdf') r = await grok.perguntarPdfJson(cfg, buffer, 'documento.pdf', prompt);
+      else if (/^image\/(jpe?g|png)$/.test(mimeType)) r = await grok.perguntarJson(cfg, { system: 'Você extrai dados de documentos brasileiros e responde somente JSON.', texto: prompt, imagens: [{ buffer, mimeType }] });
+      else erroGrok = 'formato ' + mimeType + ' não aceito pelo Grok';
+      if (r) return { text: JSON.stringify(r), via: 'grok' };
+    } else erroGrok = 'chave do Grok não configurada';
+  } catch (e) { erroGrok = e.message; }
+  const { apiKey } = getGeminiConfig(slug);
+  if (!apiKey) return { error: 'Não consegui ler com o Grok (' + erroGrok + '). Confira a chave em Configurações → WhatsApp + IA.' };
+  const g = await chamarGemini(slug, buffer, mimeType, prompt);
+  if (g.error && erroGrok) g.error = 'Grok: ' + erroGrok + ' | Gemini: ' + g.error;
+  return g;
+}
+
 const PROMPT_PEDIDO = `Você está lendo um pedido de compra (ordem de compra) feito a um fornecedor no Brasil.
 Extraia os dados e responda SOMENTE com JSON válido, sem comentários, neste formato exato:
 {"fornecedor":"nome do fornecedor","numero":"número do pedido se houver","data":"YYYY-MM-DD","valor_total":0.00,"itens":[{"produto":"descrição do item","qtd":0,"valor_unit":0.00,"valor":0.00}],"observacoes":"condições de pagamento, prazo de entrega ou outras observações relevantes"}
@@ -78,7 +100,7 @@ Regras:
 - "valor_total" é o valor total do pedido. Se não estiver explícito, some os itens.`;
 
 async function lerPedido(buffer, mimeType, slug) {
-  const g = await chamarGemini(slug, buffer, mimeType, PROMPT_PEDIDO);
+  const g = await chamarIA(slug, buffer, mimeType, PROMPT_PEDIDO);
   if (g.error) return g;
 
   let r;
@@ -117,7 +139,7 @@ Regras:
 - Um mesmo boleto pode aparecer duas vezes no documento (recibo do pagador e ficha de compensação): liste-o apenas uma vez.`;
 
 async function lerBoletos(buffer, mimeType, slug) {
-  const g = await chamarGemini(slug, buffer, mimeType, PROMPT_BOLETO);
+  const g = await chamarIA(slug, buffer, mimeType, PROMPT_BOLETO);
   if (g.error) return g;
 
   let r;
@@ -153,4 +175,4 @@ async function lerBoletos(buffer, mimeType, slug) {
   return { boletos };
 }
 
-module.exports = { lerPedido, lerBoletos, getGeminiConfig, chamarGemini, parseJsonResposta };
+module.exports = { lerPedido, lerBoletos, getGeminiConfig, chamarGemini, chamarIA, parseJsonResposta };
