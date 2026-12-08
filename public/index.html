@@ -66,6 +66,7 @@
             <li><a href="#" class="nav-link" data-section="fornecedores-cad" id="nav-fornecedores-cad"><i class="fas fa-address-book"></i><span>Fornecedores</span></a></li>
             <li><a href="#" class="nav-link" data-section="folha" id="nav-folha"><i class="fas fa-file-invoice-dollar"></i><span>Folha Pagamento</span></a></li>
             <li><a href="#" class="nav-link" data-section="colaboradores" id="nav-colaboradores"><i class="fas fa-users"></i><span>Comissionados</span></a></li>
+            <li><a href="#" class="nav-link" data-section="assistente" id="nav-assistente"><i class="fas fa-robot"></i><span>Assistente IA</span></a></li>
             <li><a href="#" class="nav-link" data-section="relatorios" id="nav-relatorios"><i class="fas fa-file-alt"></i><span>Relatórios</span></a></li>
             <li><a href="#" class="nav-link" data-section="configuracoes" id="nav-configuracoes"><i class="fas fa-cog"></i><span>Configurações</span></a></li>
             <li><a href="#" class="nav-link" data-section="caixas" id="nav-caixas"><i class="fas fa-cash-register"></i><span>Caixas</span></a></li>
@@ -1135,6 +1136,8 @@
                             <button class="btn btn-outline btn-sm" onclick="NR.waAtualizarGrupos()"><i class="fas fa-sync-alt"></i> Atualizar grupos</button>
                             <button class="btn btn-outline btn-sm" onclick="NR.waResumoAgora()" title="Manda agora o resumo de contas para o 1º número autorizado"><i class="fas fa-sun"></i> Enviar resumo agora</button>
                             <label style="font-size:12px;align-self:center;display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="wa-resumo-diario" checked> Resumo diário às 7h (1º número autorizado)</label>
+                            <label style="font-size:12px;align-self:center;display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="wa-alertas-ia" checked> Alertas da IA às 7h05</label>
+                            <label style="font-size:12px;align-self:center;display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="wa-resumo-mensal-ia" checked> Resumo do mês no dia 1º</label>
                             <span id="wa-teste-res" style="font-size:12px;align-self:center"></span>
                         </div>
                     </div>
@@ -1400,6 +1403,51 @@
         </section>
 
         <!-- AUDITORIA -->
+        <section class="content-section" id="section-assistente">
+            <div class="panel">
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px" id="ia-abas">
+                    <button type="button" class="btn btn-primary ia-aba" data-aba="perguntar"><i class="fas fa-comments"></i> Perguntar</button>
+                    <button type="button" class="btn btn-secondary ia-aba" data-aba="alertas"><i class="fas fa-bell"></i> Alertas</button>
+                    <button type="button" class="btn btn-secondary ia-aba" data-aba="resumo"><i class="fas fa-chart-line"></i> Resumo do mês</button>
+                    <button type="button" class="btn btn-secondary ia-aba" data-aba="extrato"><i class="fas fa-university"></i> Conferir extrato</button>
+                </div>
+                <div class="ia-painel" id="ia-perguntar">
+                    <p class="config-desc">Pergunte em português sobre os lançamentos (Acerto, Contas a Pagar, Movimentação, Conta do Celso, cheques, notas, pedidos). Sem dizer a empresa, vale a empresa aberta; para o grupo todo, diga "todas as empresas". A IA só lê — não altera nada.</p>
+                    <textarea id="ia-pergunta" rows="3" style="width:100%;padding:10px;border-radius:8px;background:var(--surface2);color:var(--text);border:1px solid var(--border)" placeholder="Ex.: quanto gastei com combustível em novembro?"></textarea>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0" id="ia-exemplos"></div>
+                    <button type="button" class="btn btn-primary" id="ia-btn-perguntar" onclick="NR.iaPerguntar()"><i class="fas fa-paper-plane"></i> Perguntar</button>
+                    <div id="ia-resposta" style="margin-top:14px"></div>
+                </div>
+                <div class="ia-painel" id="ia-alertas" style="display:none">
+                    <p class="config-desc">Lançamentos suspeitos (repetidos, parcela paga 2 vezes, valor fora do padrão), contas vencidas, gasto acima do normal e conta fixa que subiu. O WhatsApp recebe os novos todo dia às 7h05 e o quadro completo às segundas.</p>
+                    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+                        <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="ia-alertas-todas" checked> Todas as empresas</label>
+                        <button type="button" class="btn btn-primary" onclick="NR.iaAlertas()"><i class="fas fa-sync"></i> Verificar agora</button>
+                        <button type="button" class="btn btn-secondary" onclick="NR.iaAlertasWhats()"><i class="fab fa-whatsapp"></i> Enviar no meu WhatsApp</button>
+                    </div>
+                    <div id="ia-alertas-res" style="margin-top:14px"></div>
+                </div>
+                <div class="ia-painel" id="ia-resumo" style="display:none">
+                    <p class="config-desc">Resumo escrito pela IA com os números do mês (pago, recebido, categorias, maiores pagamentos, o que vence). Todo dia 1º às 8h o resumo do mês anterior vai para o seu WhatsApp.</p>
+                    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+                        <input type="month" id="ia-resumo-mes" style="padding:8px;border-radius:6px;background:var(--surface2);color:var(--text);border:1px solid var(--border)">
+                        <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="ia-resumo-todas" checked> Todas as empresas</label>
+                        <button type="button" class="btn btn-primary" id="ia-btn-resumo" onclick="NR.iaResumo()"><i class="fas fa-magic"></i> Gerar resumo</button>
+                        <button type="button" class="btn btn-secondary" onclick="NR.iaResumoWhats()"><i class="fab fa-whatsapp"></i> Enviar no meu WhatsApp</button>
+                    </div>
+                    <div id="ia-resumo-res" style="margin-top:14px;white-space:pre-wrap;line-height:1.5"></div>
+                </div>
+                <div class="ia-painel" id="ia-extrato" style="display:none">
+                    <p class="config-desc">Envie o extrato do banco (<b>OFX</b> é o melhor; também aceita PDF, CSV ou TXT) da empresa aberta. O sistema confere cada saída do banco com o Acerto (mesmo valor, até 3 dias de diferença) e mostra o que saiu do banco sem lançamento, o que tem conta pendente que já foi paga e o que saiu duas vezes.</p>
+                    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+                        <input type="file" id="ia-extrato-arq" accept=".ofx,.OFX,.pdf,.csv,.txt,application/pdf,text/csv,text/plain">
+                        <label style="display:flex;gap:6px;align-items:center">Tolerância <input type="number" id="ia-extrato-dias" value="3" min="0" max="10" style="width:60px;padding:6px;border-radius:6px;background:var(--surface2);color:var(--text);border:1px solid var(--border)"> dias</label>
+                        <button type="button" class="btn btn-primary" id="ia-btn-extrato" onclick="NR.iaExtrato()"><i class="fas fa-search-dollar"></i> Conferir</button>
+                    </div>
+                    <div id="ia-extrato-res" style="margin-top:14px"></div>
+                </div>
+            </div>
+        </section>
         <section class="content-section" id="section-somas">
             <div class="panel">
                 <div class="panel-header">

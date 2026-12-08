@@ -1500,6 +1500,21 @@ async function enviarResumoDiario(forcar) {
   return { ok: true };
 }
 
+// Mensagem livre para o dono (1º número autorizado): alertas e resumos da IA
+async function enviarAoDono(txt, rotulo) {
+  const cfg = lerConfig();
+  if (!sock || estado.status !== 'conectado') return { ok: false, motivo: 'WhatsApp desconectado' };
+  const dono = (cfg.autorizados || [])[0];
+  if (!dono) return { ok: false, motivo: 'nenhum número autorizado cadastrado' };
+  const jid = await jidDoNumero(dono.numero);
+  if (!jid) return { ok: false, motivo: 'número inválido' };
+  const partes = [];
+  for (let t = String(txt); t.length; ) { let corte = t.length > 3800 ? t.lastIndexOf('\n', 3800) : t.length; if (corte < 1000) corte = Math.min(3800, t.length); partes.push(t.slice(0, corte)); t = t.slice(corte).replace(/^\n+/, ''); }
+  for (const p of partes) await responder(jid, p);
+  registrar('resumo', (rotulo || 'Mensagem') + ' enviado(a) para ' + (dono.nome || dono.numero));
+  return { ok: true, partes: partes.length };
+}
+
 // ---------- API para o server ----------
 function init(d) {
   deps = d || {};
@@ -1515,7 +1530,7 @@ function status() {
     nvidia_model: cfg.nvidia_model || grok.NV_MODELO, temNvidiaKey: !!cfg.nvidia_api_key,
     grupos: Object.keys(gruposCache).map(jid => ({ jid, nome: gruposCache[jid].nome || jid, empresa: (cfg.grupos || {})[jid] || '', padrao: (cfg.grupos_padrao || {})[jid] || {} })).sort((a, b) => a.nome.localeCompare(b.nome)),
     gruposConfig: cfg.grupos || {}, autorizados: cfg.autorizados || [], empresa_padrao: cfg.empresa_padrao || '',
-    grupos_padrao: cfg.grupos_padrao || {}, resumo_diario: cfg.resumo_diario !== false, apelidos: apelidosCfg(cfg),
+    grupos_padrao: cfg.grupos_padrao || {}, resumo_diario: cfg.resumo_diario !== false, alertas_ia: cfg.alertas_ia !== false, resumo_mensal_ia: cfg.resumo_mensal_ia !== false, apelidos: apelidosCfg(cfg),
     log: logEventos,
   };
 }
@@ -1525,5 +1540,5 @@ function comprovantePath(rel) {
   return abs;
 }
 
-module.exports = { init, conectar, desconectar, status, atualizarGrupos, lerConfig, salvarConfig, grokCfg, salvarComprovante, comprovantePath, comprovantesDir, enviarResumoDiario,
+module.exports = { init, conectar, desconectar, status, atualizarGrupos, lerConfig, salvarConfig, grokCfg, salvarComprovante, comprovantePath, comprovantesDir, enviarResumoDiario, enviarAoDono,
   _interno: { tratarMensagem, enfileirar, identificarEmpresa, comandoRapido, variantesNumero, parseValorBR, somaMeses, dataDoTexto, norm, acharNoHistorico, montarResumoDiario, setSock(s) { sock = s; }, setEstado(e) { Object.assign(estado, e); }, setBaileys(b) { baileys = b; } } };

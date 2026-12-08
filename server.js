@@ -1471,6 +1471,8 @@ app.post('/api/whatsapp/config', adminOnly, (req, res) => {
     }
   }
   if (b.resumo_diario !== undefined) novo.resumo_diario = !!b.resumo_diario;
+  if (b.alertas_ia !== undefined) novo.alertas_ia = !!b.alertas_ia;
+  if (b.resumo_mensal_ia !== undefined) novo.resumo_mensal_ia = !!b.resumo_mensal_ia;
   if (b.apelidos && typeof b.apelidos === 'object') {
     novo.apelidos = {};
     for (const [slug, lista] of Object.entries(b.apelidos)) if (Array.isArray(lista)) novo.apelidos[String(slug)] = lista.map(x => String(x).trim()).filter(Boolean).slice(0, 50);
@@ -1495,6 +1497,64 @@ app.post('/api/whatsapp/testar-grok', adminOnly, async (req, res) => {
     if (req.body && req.body.nvidia_model) cfg.reserva.modelo = String(req.body.nvidia_model).trim();
     res.json(await grok.testar(cfg, !!(req.body && req.body.reserva)));
   } catch (e) { res.json({ error: e.message }); }
+});
+
+// === IA: PERGUNTE AO SISTEMA, ALERTAS E RESUMO DO MÊS ===
+const iaConsulta = require('./ia_consulta');
+const iaRel = require('./ia_relatorios');
+iaConsulta.init({ query: (s, sql, p) => db.query_raw(s, sql, p), empresas: () => db.getEmpresas(), grokCfg: () => whatsapp.grokCfg(), grok });
+iaRel.init({ query: (s, sql, p) => db.query_raw(s, sql, p), empresas: () => db.getEmpresas(), grokCfg: () => whatsapp.grokCfg(), grok, trava });
+app.post('/api/ia/perguntar', async (req, res) => {
+  try {
+    const r = await iaConsulta.perguntar({ pergunta: req.body && req.body.pergunta, empresaTela: req.emp, admin: req.user.role === 'admin' });
+    db.addAuditLog(req.emp, req.user.nome, 'perguntou', 'IA', String(req.body.pergunta || '').slice(0, 300));
+    res.json(r);
+  } catch (e) { res.json({ error: e.message }); }
+});
+const extrato = require('./extrato');
+extrato.init({ query: (s, sql, p) => db.query_raw(s, sql, p), grokCfg: () => whatsapp.grokCfg(), grok });
+app.post('/api/ia/extrato', upload.single('arquivo'), async (req, res) => {
+  try {
+    if (!req.file) return res.json({ error: 'Envie o arquivo do extrato' });
+    const lido = await extrato.lerArquivo(req.file.buffer, (req.file.mimetype || '').toLowerCase(), req.file.originalname || '');
+    if (!lido.trans.length) return res.json({ error: 'Não encontrei lançamentos nesse arquivo' });
+    const r = extrato.conferir(req.emp, lido.trans, { dias: Math.min(10, Math.max(0, parseInt(req.body.dias) || 3)) });
+    db.addAuditLog(req.emp, req.user.nome, 'conferiu extrato', 'IA', (req.file.originalname || '') + ' - ' + lido.trans.length + ' lançamentos');
+    res.json(Object.assign(r, { conta: lido.conta, via: lido.via }));
+  } catch (e) { res.json({ error: e.message }); }
+});
+app.get('/api/ia/alertas', (req, res) => {
+  try { res.json(iaRel.alertas({ slug: req.query.todas ? '' : req.emp, dias: parseInt(req.query.dias) || 60 })); } catch (e) { res.json({ error: e.message }); }
+});
+app.post('/api/ia/resumo-mes', async (req, res) => {
+  try { res.json(await iaRel.resumoMes({ slug: req.body.todas ? '*' : req.emp, mes: req.body.mes })); } catch (e) { res.json({ error: e.message }); }
+});
+app.post('/api/ia/enviar-whatsapp', adminOnly, async (req, res) => {
+  try {
+    const t = String(req.body.texto || '').trim();
+    if (!t) return res.json({ error: 'Nada para enviar' });
+    res.json(await whatsapp.enviarAoDono(t.slice(0, 6000), 'IA'));
+  } catch (e) { res.json({ error: e.message }); }
+});
+// Alertas automáticos no WhatsApp do dono: todo dia só o que é NOVO (pendente suspeito ainda não avisado); segunda-feira o quadro completo
+const alertadosPath = require('path').join(db.getDataDir(), 'ia_alertados.json');
+async function enviarAlertasWhatsApp(completo) {
+  const cfgW = whatsapp.lerConfig();
+  if (cfgW.alertas_ia === false) return { ok: false, motivo: 'alertas desligados' };
+  const a = iaRel.alertas({});
+  let vistos = {}; try { vistos = JSON.parse(fs.readFileSync(alertadosPath, 'utf8')); } catch (e) {}
+  const chave = x => x.empresa + '|' + x.id + '|' + x.regra;
+  if (!completo) {
+    for (const r of a.empresas) { r.suspeitos = r.suspeitos.filter(x => !x.pago && !vistos[chave(x)]); r.categorias = []; r.aumentos = []; }
+  }
+  const txt = iaRel.alertasTexto(a, !completo);
+  for (const r of a.empresas) for (const x of r.suspeitos) vistos[chave(x)] = new Date().toISOString().substring(0, 10);
+  try { fs.writeFileSync(alertadosPath, JSON.stringify(vistos)); } catch (e) {}
+  if (!txt) return { ok: true, nada: true };
+  return whatsapp.enviarAoDono(txt, 'Alertas');
+}
+app.post('/api/ia/alertas-whatsapp', adminOnly, async (req, res) => {
+  try { res.json(await enviarAlertasWhatsApp(true)); } catch (e) { res.json({ error: e.message }); }
 });
 
 app.post('/api/telegram/testar', adminOnly, async (req, res) => {
@@ -1784,6 +1844,19 @@ db.init().then(() => {
     whatsapp.enviarResumoDiario().then(r => console.log('⏰ Resumo WhatsApp:', JSON.stringify(r))).catch(e => console.error('Erro resumo WhatsApp:', e.message));
   }, { timezone: 'America/Sao_Paulo' });
   console.log('⏰ Resumo diário WhatsApp: 07:00 (Brasília)');
+  // Alertas da IA: todo dia 07:05 só os novos; segunda 07:05 o quadro completo
+  cron.schedule('5 7 * * *', () => {
+    enviarAlertasWhatsApp(new Date(Date.now() - 3 * 3600000).getUTCDay() === 1).then(r => console.log('⏰ Alertas IA:', JSON.stringify(r))).catch(e => console.error('Erro alertas IA:', e.message));
+  }, { timezone: 'America/Sao_Paulo' });
+  // Resumo do mês anterior (todas as empresas) no dia 1 às 08:00
+  cron.schedule('0 8 1 * *', async () => {
+    try {
+      if (whatsapp.lerConfig().resumo_mensal_ia === false) return;
+      const mes = iaRel.mesAnterior(new Date(Date.now() - 3 * 3600000).toISOString().substring(0, 7));
+      const r = await iaRel.resumoMes({ slug: '*', mes });
+      console.log('⏰ Resumo mensal IA:', JSON.stringify(await whatsapp.enviarAoDono('📊 *Resumo de ' + mes.split('-').reverse().join('/') + '*\n\n' + r.texto, 'Resumo mensal')));
+    } catch (e) { console.error('Erro resumo mensal IA:', e.message); }
+  }, { timezone: 'America/Sao_Paulo' });
   // Backup automático: 7h, 12h, 16h e 20h (horário do servidor)
   cron.schedule('0 7,12,16,20 * * *', () => {
     console.log('⏰ Backup agendado iniciando...');

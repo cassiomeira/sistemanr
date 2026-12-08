@@ -5,6 +5,10 @@
 
 let deps = null; // { query(slug, sql, params), empresas() -> [{slug, nome}] }
 function init(d) { deps = d; }
+// listas usadas a cada verificação (histórico por fornecedor) ficam 30 s em memória
+const memoCache = {};
+function memo(chave, fn) { const c = memoCache[chave]; if (c && Date.now() - c.t < 30000) return c.v; const v = fn(); memoCache[chave] = { t: Date.now(), v }; return v; }
+function limparCache() { for (const k in memoCache) delete memoCache[k]; }
 
 const STOP = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'a', 'o', 'em', 'no', 'na', 'para', 'pra', 'por', 'com', 'pago', 'paga', 'boleto', 'cartao', 'nf', 'nota', 'ltda', 'me', 'sa', 'eireli', 'pix', 'via', 'whatsapp', 'conta', 'parcela', 'ref', 'referente', 'mes']);
 
@@ -142,10 +146,15 @@ function verificar(slug, tipo, item, opt) {
   const forn = normForn(item.fornecedor);
   const mercadoria = !!notaFiscal(item.descricao) || /fornecedor|mercadoria|compra|estoque/i.test(item.categoria || '');
   if (mudouValor && ehSaida && forn.length >= 3 && !mercadoria) {
-    const hist = (ehConta
-      ? q(slug, "SELECT valor AS v, fornecedor, descricao FROM contas_pagar WHERE id <> ? AND fornecedor <> '' ORDER BY vencimento DESC LIMIT 3000", [opt.id || ''])
-      : q(slug, "SELECT saida AS v, fornecedor, descricao FROM acerto WHERE id <> ? AND saida > 0 AND fornecedor <> '' ORDER BY data DESC LIMIT 3000", [opt.id || '']))
-      .filter(h => normForn(h.fornecedor) === forn).slice(0, 24).map(h => h.v).filter(v => v > 0).sort((a, b) => a - b);
+    const porForn = memo(slug + '|hist|' + tipo, () => {
+      const m = {};
+      const rows = ehConta
+        ? q(slug, "SELECT id, valor AS v, fornecedor FROM contas_pagar WHERE fornecedor <> '' ORDER BY vencimento DESC LIMIT 5000", [])
+        : q(slug, "SELECT id, saida AS v, fornecedor FROM acerto WHERE saida > 0 AND fornecedor <> '' ORDER BY data DESC LIMIT 5000", []);
+      for (const r of rows) { const k = normForn(r.fornecedor); (m[k] = m[k] || []).push(r); }
+      return m;
+    });
+    const hist = (porForn[forn] || []).filter(h => h.id !== opt.id).slice(0, 24).map(h => h.v).filter(v => v > 0).sort((a, b) => a - b);
     if (hist.length >= 4 && hist[hist.length - 1] / hist[0] <= 3) {
       const med = hist[Math.floor(hist.length / 2)], max = hist[hist.length - 1], min = hist[0];
       const razao = valor / med;
@@ -157,7 +166,11 @@ function verificar(slug, tipo, item, opt) {
 
   // 5) fornecedor que só aparece em OUTRA empresa (lançamento na empresa errada)
   if (mudouEmp && ehSaida && forn.length >= 4 && !GENERICOS.test(' ' + forn + ' ')) {
-    const conta = s => q(s, "SELECT fornecedor FROM contas_pagar WHERE fornecedor <> '' UNION ALL SELECT fornecedor FROM acerto WHERE fornecedor <> ''", []).filter(r => normForn(r.fornecedor) === forn).length;
+    const conta = s => memo(s + '|forns', () => {
+      const m = {};
+      for (const r of q(s, "SELECT fornecedor FROM contas_pagar WHERE fornecedor <> '' UNION ALL SELECT fornecedor FROM acerto WHERE fornecedor <> ''", [])) { const k = normForn(r.fornecedor); m[k] = (m[k] || 0) + 1; }
+      return m;
+    })[forn] || 0;
     if (conta(slug) === 0) {
       const onde = outros.map(s => ({ s, n: conta(s) })).filter(x => x.n >= 3);
       if (onde.length === 1) add('empresa_trocada', item.fornecedor + ' nunca foi lançado na ' + nomeEmp(slug) + ', mas tem ' + onde[0].n + ' lançamentos na ' + nomeEmp(onde[0].s) + '. Confira se a empresa está certa.', { empresa: onde[0].s });
@@ -194,4 +207,24 @@ function dividemDespesas(a, b) {
 
 function texto(suspeitas) { return suspeitas.map(s => '• ' + s.msg).join('\n'); }
 
-module.exports = { init, verificar, texto, semelhanca, parcela, tokens };
+// Varre o que já está lançado (contas com vencimento e acertos no período) e devolve os suspeitos, sem repetir o par A↔B
+function varredura(slug, de, ate) {
+  if (!deps) return [];
+  const q = (sql, p) => { try { return deps.query(slug, sql, p); } catch (e) { return []; } };
+  const achados = [], pares = new Set();
+  const itens = q("SELECT *, 'conta' AS _tipo FROM contas_pagar WHERE vencimento BETWEEN ? AND ?", [de, ate])
+    .concat(q("SELECT *, 'acerto' AS _tipo FROM acerto WHERE data BETWEEN ? AND ?", [de, ate]));
+  for (const it of itens) {
+    let sus = [];
+    try { sus = verificar(slug, it._tipo, it, { id: it.id }).filter(x => !['data_estranha', 'empresa_trocada'].includes(x.regra)); } catch (e) {}
+    for (const x of sus) {
+      const par = x.ref && x.ref.id ? [it.id, x.ref.id].sort().join('|') + '|' + x.regra : it.id + '|' + x.regra;
+      if (pares.has(par)) continue;
+      pares.add(par);
+      achados.push({ empresa: slug, tabela: it._tipo === 'conta' ? 'contas_pagar' : 'acerto', id: it.id, data: it._tipo === 'conta' ? it.vencimento : it.data, descricao: it.descricao, valor: it._tipo === 'conta' ? it.valor : (it.saida || it.entrada), pago: it._tipo === 'conta' ? pago(it) : true, regra: x.regra, msg: x.msg, ref: x.ref });
+    }
+  }
+  return achados;
+}
+
+module.exports = { init, verificar, varredura, limparCache, texto, semelhanca, parcela, tokens };

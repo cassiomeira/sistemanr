@@ -4,8 +4,8 @@ let CFG={pctAdmin:23,pctDono:36,pctReserva:30,categoriasLoja:[],categoriasDrog:[
 let currentEmpresa='nunesrocha';
 let empresasList=[],chequePagContaId='',chequePagContas=[],chequePagContext='contas-pagar',acertoFinanceiroGeral=[],ocultarContasPagas=true;
 let currentUser=null,authToken=localStorage.getItem('authToken')||'';
-const MENU_MAP={'dashboard':'Painel Geral','acerto':'Acerto Financeiro','abastecimentos':'Abastecimentos','fat':'Fat (Recorrentes)','contas-pagar':'Contas a Pagar','a-chegar':'Produtos a Chegar','fechamentos':'Fechamentos (Frete)','documentos':'Documentos','pedidos':'Pedidos','movimentacao':'Movimentação','drogaria':'Drogaria','cheques':'Troca de Cheques','conta-dono':'Conta do Celso','distribuicao':'Distribuição','notas-nfe':'Notas CNPJ','licitacoes':'Licitações','transparencia':'Transparência','fornecedores-cad':'Fornecedores','folha':'Folha Pagamento','colaboradores':'Comissionados','relatorios':'Relatórios','configuracoes':'Configurações','caixas':'Caixas','somas':'Somas','usuarios':'Usuários'};
-const MENU_ICONS={'dashboard':'fa-chart-pie','acerto':'fa-cash-register','abastecimentos':'fa-gas-pump','fat':'fa-redo','contas-pagar':'fa-file-invoice-dollar','a-chegar':'fa-truck-loading','fechamentos':'fa-truck','documentos':'fa-folder-open','pedidos':'fa-clipboard-list','movimentacao':'fa-exchange-alt','drogaria':'fa-pills','cheques':'fa-money-check-alt','conta-dono':'fa-user-tie','distribuicao':'fa-percentage','notas-nfe':'fa-file-download','licitacoes':'fa-gavel','transparencia':'fa-search-dollar','fornecedores-cad':'fa-address-book','folha':'fa-file-invoice-dollar','colaboradores':'fa-users','relatorios':'fa-file-alt','configuracoes':'fa-cog','caixas':'fa-cash-register','somas':'fa-calculator','usuarios':'fa-users-cog'};
+const MENU_MAP={'dashboard':'Painel Geral','acerto':'Acerto Financeiro','abastecimentos':'Abastecimentos','fat':'Fat (Recorrentes)','contas-pagar':'Contas a Pagar','a-chegar':'Produtos a Chegar','fechamentos':'Fechamentos (Frete)','documentos':'Documentos','pedidos':'Pedidos','movimentacao':'Movimentação','drogaria':'Drogaria','cheques':'Troca de Cheques','conta-dono':'Conta do Celso','distribuicao':'Distribuição','notas-nfe':'Notas CNPJ','licitacoes':'Licitações','transparencia':'Transparência','fornecedores-cad':'Fornecedores','folha':'Folha Pagamento','colaboradores':'Comissionados','assistente':'Assistente IA','relatorios':'Relatórios','configuracoes':'Configurações','caixas':'Caixas','somas':'Somas','usuarios':'Usuários'};
+const MENU_ICONS={'dashboard':'fa-chart-pie','acerto':'fa-cash-register','abastecimentos':'fa-gas-pump','fat':'fa-redo','contas-pagar':'fa-file-invoice-dollar','a-chegar':'fa-truck-loading','fechamentos':'fa-truck','documentos':'fa-folder-open','pedidos':'fa-clipboard-list','movimentacao':'fa-exchange-alt','drogaria':'fa-pills','cheques':'fa-money-check-alt','conta-dono':'fa-user-tie','distribuicao':'fa-percentage','notas-nfe':'fa-file-download','licitacoes':'fa-gavel','transparencia':'fa-search-dollar','fornecedores-cad':'fa-address-book','folha':'fa-file-invoice-dollar','colaboradores':'fa-users','assistente':'fa-robot','relatorios':'fa-file-alt','configuracoes':'fa-cog','caixas':'fa-cash-register','somas':'fa-calculator','usuarios':'fa-users-cog'};
 const COLORS=['#00d4aa','#3b82f6','#f59e0b','#ec4899','#8b5cf6','#06b6d4','#f43f5e','#14b8a6','#6366f1'];
 function fmt(v){return'R$ '+Number(v||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});}
 function fD(d){if(!d)return'-';d=d.split('T')[0];let p=d.split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:d;}
@@ -1498,7 +1498,7 @@ document.getElementById('formLembrete').addEventListener('submit', async functio
 });
 
 // === USUÁRIOS ===
-const ALL_PERMS=['dashboard-geral','dashboard','acerto','abastecimentos','fat','contas-pagar','a-chegar','fechamentos','documentos','pedidos','movimentacao','drogaria','cheques','conta-dono','distribuicao','notas-nfe','licitacoes','transparencia','fornecedores-cad','folha','colaboradores','relatorios','configuracoes','caixas','fiscal','somas'];
+const ALL_PERMS=['dashboard-geral','dashboard','acerto','abastecimentos','fat','contas-pagar','a-chegar','fechamentos','documentos','pedidos','movimentacao','drogaria','cheques','conta-dono','distribuicao','notas-nfe','licitacoes','transparencia','fornecedores-cad','folha','colaboradores','assistente','relatorios','configuracoes','caixas','fiscal','somas'];
 let newUserPerms=[...ALL_PERMS];
 function renderPermsGrid(){
   document.getElementById('permsGrid').innerHTML=ALL_PERMS.map(p=>{
@@ -4207,6 +4207,8 @@ async function carregarWhatsapp(){
       tb.innerHTML=(st.grupos||[]).length?st.grupos.map(g=>{let pd=g.padrao||{};return'<tr data-jid="'+g.jid+'"><td>'+g.nome+'</td><td><select class="inline-select wa-grupo-emp" style="width:100%"><option value="">— ignorar —</option><option value="*"'+(g.empresa==='*'?' selected':'')+'>★ Várias empresas (identifica pelo nome)</option>'+(st.empresas||[]).map(e=>'<option value="'+e.slug+'"'+(e.slug===g.empresa?' selected':'')+'>'+e.nome+'</option>').join('')+'</select></td><td><select class="inline-select wa-grupo-df" style="width:100%"><option value="">histórico</option><option value="D"'+(pd.tipo_nota==='D'?' selected':'')+'>Dentro (D)</option><option value="F"'+(pd.tipo_nota==='F'?' selected':'')+'>Fora (F)</option></select></td><td><input class="wa-grupo-pago" style="width:100%;background:var(--bg3);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:4px 6px;font-size:12px" placeholder="quem enviou" value="'+(pd.pago_por||'').replace(/"/g,'&quot;')+'"></td></tr>';}).join(''):'<tr><td colspan="4" style="color:var(--text3)">'+(st.status==='conectado'?'Nenhum grupo encontrado. Clique em "Atualizar grupos".':'Conecte o WhatsApp para listar os grupos.')+'</td></tr>';
     }
     let rd=document.getElementById('wa-resumo-diario');if(rd&&document.activeElement!==rd)rd.checked=st.resumo_diario!==false;
+    let ai=document.getElementById('wa-alertas-ia');if(ai&&document.activeElement!==ai)ai.checked=st.alertas_ia!==false;
+    let rm=document.getElementById('wa-resumo-mensal-ia');if(rm&&document.activeElement!==rm)rm.checked=st.resumo_mensal_ia!==false;
     let ap=document.getElementById('wa-apelidos');if(ap&&document.activeElement!==ap)ap.value=Object.entries(st.apelidos||{}).map(([k,v])=>k+': '+(v||[]).join(', ')).join('\n');
     let ic={conexao:'fa-plug',analise:'fa-robot',quitar:'fa-check-circle',criar:'fa-plus-circle',erro:'fa-exclamation-triangle',boleto:'fa-barcode',consulta:'fa-search',corrigir:'fa-pen',desfazer:'fa-undo',ignorado:'fa-ban',resumo:'fa-sun'};
     document.getElementById('wa-log').innerHTML=(st.log||[]).length?st.log.map(l=>'<div style="padding:3px 0;border-bottom:1px solid var(--border)"><span style="color:var(--text3)">'+new Date(l.quando).toLocaleString('pt-BR')+'</span> <i class="fas '+(ic[l.tipo]||'fa-circle')+'" style="color:'+(l.tipo==='erro'?'var(--red)':(l.tipo==='quitar'||l.tipo==='criar')?'var(--green)':'var(--text3)')+'"></i> '+(l.quem?'<b>'+l.quem+'</b>: ':'')+l.texto+'</div>').join(''):'—';
@@ -4229,6 +4231,8 @@ async function waSalvarConfig(){
   let rdEl=document.getElementById('wa-resumo-diario');
   let body={grupos,grupos_padrao,autorizados,empresa_padrao:document.getElementById('wa-empresa-padrao').value,grok_model:document.getElementById('wa-grok-model').value.trim()};
   if(rdEl)body.resumo_diario=rdEl.checked;
+  let aiEl=document.getElementById('wa-alertas-ia');if(aiEl)body.alertas_ia=aiEl.checked;
+  let rmEl=document.getElementById('wa-resumo-mensal-ia');if(rmEl)body.resumo_mensal_ia=rmEl.checked;
   let apEl=document.getElementById('wa-apelidos');
   if(apEl){let ap={};apEl.value.split('\n').forEach(l=>{let m=l.match(/^\s*([a-z0-9]+)\s*:\s*(.*)$/i);if(m)ap[m[1].toLowerCase()]=m[2].split(',').map(x=>x.trim()).filter(Boolean);});body.apelidos=ap;}
   let k=document.getElementById('wa-grok-key').value.trim();if(k)body.grok_api_key=k;
@@ -4652,5 +4656,83 @@ document.getElementById('boleto-linha').addEventListener('keydown',function(e){i
 document.getElementById('boleto-pdf-file').addEventListener('change',function(){if(this.files[0]){document.getElementById('boleto-pdf-nome').textContent=this.files[0].name;importarBoletoPdf(this.files[0]);}});
 
 window.NR={del,delAc,delC,delCP,comp,toggleBoleto,setPago,delCL,delCD,delForn,addCatInline,addFornInline,setAcField,chqBusca,setDest,novaEmpresa,delEmpresa,openChequePag,calcChequePag,closeChequePag,logout,togglePerm,delUser,openSenha,closeSenha,printRecibo,confirmClear,closeConfirmDel,openEditPerms,closeEditPerms,toggleEditPerm,saveEditPerms,updateCxSaldo,delCaixa,setCaixaPago,toggleAllChq,updateChqSelCount,printSelecionados,saveMovConfig,updateMovDif,delMov,exportarPlanilhaGeral,backupDB,restoreDB,baixarModelo,importarPlanilha,openParcelas,closeParcelas,gerarParcelas,addFreteParcela,removeParcela,setParcField,salvarParcelas,marcarChegou,toggleAChegar,renderDashGeral,setCor,setFundo,delFisc,editRow,saveRow,cancelEdit,toggleLembretes,toggleStatusLembrete,delLembrete,backupManual,loadBackupStatus,updateCpBatch,toggleAllCp,limparSelecaoCp,pagarSelecionadas,buscarAuditoria,editVeiculo,delVeiculo,toggleOcultarPagas,closeAuditItem,closeDelParcelas,confirmarDelParcelas,salvarEditParcelas,novaSoma,delSoma,updateSomaTitulo,addSomaItem,addSomaItemAndFocus,updateSomaItem,updateSomaItemQuiet,delSomaItem,switchFolhaTab,setFolhaVal,limparFolhaColab,copiarFolhaMesAnterior,addVerbaCfg,delVerbaCfg,setFolhaAuxVal,addAuxColuna,delAuxColuna,aplicarLiqHolerite,gerarRelatorioAux,openCadEmp,closeCadEmp,salvarCadEmp,editEmp,quitarEmp,delEmp,openCadColab,closeCadColab,salvarCadColab,editColab,openImportHolerite,closeImportHolerite,uploadHolerites,delHolerite,toggleNaFolha,tirarDaFolha,renderNotasNfe,nfeConsultar,openNfeConfig,closeNfeConfig,salvarNfeConfig,openLancarNota,closeLancarNota,confirmarLancarNota,setParcelaNota,addParcelaNota,removeParcelaNota,ignorarNota,toggleAllNotas,updateNotasSel,aprovarNotasSel,ignorarNotasSel,baixarXmlNota,filtrarNotas,renderFornecedoresCad,openCadForn,closeCadForn,editFornCad,salvarCadForn,delFornCad,consultarCnpj,closeCnpj,switchTranspTab,openTranspCfg,closeTranspCfg,salvarTranspCfg,carregarTransparencia,renderTranspContratos,renderTranspFornecedores,carregarServidores,renderTranspServidores,verFichaServidor,closeFichaServidor,carregarCargos,carregarSemContrato,renderSemContrato,verPagamentos,closePagamentos,carregarDispensas,renderDispensas,verPagamentosDisp,verItensFornecedor,closeItens,compararPrecos,verResumoForn,closeResumoForn,salvarTelegram,testarTelegram,detectarChatId,openBoleto,closeBoleto,setBoletoDest,salvarBoleto,preencherBoletoMulti,lancarTodosBoletos,baixarBackupCompleto,abrirRestauraCompleto,closeRestauraCompleto,confirmarRestauraCompleto,renderLicitacoes,licitConsultar,addLicitCidade,delLicitCidade,marcarLicit,carregarCidadesUF,toggleAllLicit,updateLicitSel,marcarLicitSel,filtrarPorCidade,analisarLicit,closeAnalise,reanalisarLicit,toggleDocPronto,addDocAnalise,delDocAnalise,printReciboFolha,printRecibosMes,salvarReciboCfg,closeRecibo,addLinhaRecibo,delLinhaRecibo,setLinhaRecibo,imprimirReciboModal,openReciboColab,closeReciboColab,printReciboColab,delContaAlerta,verFechamento,receberFechamento,fecharReceberFech,confirmarReceberFech,delFechamento,fecharPreviewFech,salvarFechamento,baixarDocumento,editarDocumento,delDocumento,verPedido,fecharVerPed,faturarPed,fecharFaturarPed,confirmarFaturarPed,desfaturarPed,baixarPedArquivo,delPed,fecharPreviewPed,salvarPedidoPreview,editPed,fecharEditPed,salvarEditPed,analisePed,fecharAnalisePed,reprocessarFiscal,calcSimNota,delFatDir,toggleMovDono,anexarComprovante,enviarComprovante,verComprovante,carregarWhatsapp,waConectar,waDesconectar,waSalvarConfig,waTestarGrok,waAtualizarGrupos,waResumoAgora,verBoletoWa,verComprovanteAcerto,verPedidoWa};
+// === ASSISTENTE IA (perguntar, alertas, resumo do mês, conferir extrato) ===
+function iaEsc(t){return String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function iaMd(t){return iaEsc(t).replace(/\*([^*\n]+)\*/g,'<b>$1</b>').replace(/\n/g,'<br>');}
+function iaAba(a){document.querySelectorAll('.ia-aba').forEach(b=>{b.classList.toggle('btn-primary',b.dataset.aba===a);b.classList.toggle('btn-secondary',b.dataset.aba!==a);});document.querySelectorAll('.ia-painel').forEach(p=>p.style.display=p.id==='ia-'+a?'':'none');}
+document.querySelectorAll('.ia-aba').forEach(b=>b.addEventListener('click',()=>iaAba(b.dataset.aba)));
+(function(){const ex=['Quanto gastei com combustível no mês passado?','Quais os 10 fornecedores que mais paguei este ano?','Quanto vence nos próximos 7 dias em todas as empresas?','Quanto paguei de energia (Cemig) por mês este ano?','Qual o total de saídas com nota (D) e sem nota (F) em novembro?'];
+  const el=document.getElementById('ia-exemplos');if(el)el.innerHTML=ex.map(e=>'<button type="button" class="btn btn-secondary btn-sm" style="font-size:12px">'+iaEsc(e)+'</button>').join('');
+  if(el)el.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{document.getElementById('ia-pergunta').value=b.textContent;iaPerguntar();}));
+  const m=document.getElementById('ia-resumo-mes');if(m)m.value=new Date().toISOString().substring(0,7);
+  const p=document.getElementById('ia-pergunta');if(p)p.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))iaPerguntar();});})();
+function iaTabela(linhas){if(!linhas||!linhas.length)return'<div style="opacity:.7">(nenhuma linha)</div>';const cols=Object.keys(linhas[0]);return'<div style="overflow:auto;max-height:260px"><table class="data-table" style="font-size:12px"><thead><tr>'+cols.map(c=>'<th>'+iaEsc(c)+'</th>').join('')+'</tr></thead><tbody>'+linhas.slice(0,60).map(l=>'<tr>'+cols.map(c=>'<td>'+iaEsc(typeof l[c]==='number'&&!Number.isInteger(l[c])?l[c].toFixed(2):l[c])+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';}
+async function iaPerguntar(){
+  const q=document.getElementById('ia-pergunta').value.trim();if(!q){toast('Escreva a pergunta','error');return;}
+  const out=document.getElementById('ia-resposta'),btn=document.getElementById('ia-btn-perguntar');
+  btn.disabled=true;out.innerHTML='<i class="fas fa-spinner fa-spin"></i> Pensando... (pode levar uns 20 segundos)';
+  try{
+    const r=await api('POST','/api/ia/perguntar',{pergunta:q});
+    if(r.error){out.innerHTML='<div style="color:var(--red)">'+iaEsc(r.error)+'</div>';return;}
+    out.innerHTML='<div class="panel" style="padding:14px;line-height:1.55">'+iaMd(r.resposta)+'</div>'
+      +(r.observacao?'<div style="font-size:12px;opacity:.75;margin-top:6px">Premissas: '+iaEsc(r.observacao)+'</div>':'')
+      +((r.consultas||[]).length?'<details style="margin-top:10px"><summary style="cursor:pointer;font-size:13px">Ver como a IA consultou ('+r.consultas.length+')</summary>'+r.consultas.map(c=>'<div style="margin:10px 0"><div style="font-size:12px"><b>'+iaEsc(c.para_que)+'</b></div><code style="display:block;white-space:pre-wrap;font-size:11px;opacity:.8;margin:4px 0">'+iaEsc(c.sql)+'</code>'+(c.erro?'<div style="color:var(--red)">'+iaEsc(c.erro)+'</div>':'')+(c.resultados||[]).map(x=>'<div style="font-size:12px;margin-top:4px">'+iaEsc(x.nome)+' — '+x.total_linhas+' linha(s)</div>'+iaTabela(x.linhas)).join('')+'</div>').join('')+'</details>':'');
+  }catch(e){if(!e.trava)out.innerHTML='<div style="color:var(--red)">Erro: '+iaEsc(e.message)+'</div>';}
+  finally{btn.disabled=false;}
+}
+let iaUltimosAlertas=null;
+async function iaAlertas(){
+  const out=document.getElementById('ia-alertas-res');out.innerHTML='<i class="fas fa-spinner fa-spin"></i> Verificando...';
+  const r=await api('GET','/api/ia/alertas'+(document.getElementById('ia-alertas-todas').checked?'?todas=1':''));
+  if(r.error){out.innerHTML='<div style="color:var(--red)">'+iaEsc(r.error)+'</div>';return;}
+  iaUltimosAlertas=r;
+  const blocos=r.empresas.map(e=>{
+    let h='';
+    if(e.suspeitos.length)h+='<h4 style="margin:10px 0 6px">🚫 Lançamentos suspeitos ('+e.suspeitos.length+')</h4><table class="data-table" style="font-size:12px"><thead><tr><th>Data/Venc.</th><th>Onde</th><th>Descrição</th><th>Valor</th><th>Situação</th><th>Motivo</th></tr></thead><tbody>'+e.suspeitos.map(s=>'<tr><td>'+fD(s.data)+'</td><td>'+(s.tabela==='acerto'?'Acerto':'Contas a Pagar')+'</td><td>'+iaEsc(s.descricao)+'</td><td>'+fmt(s.valor)+'</td><td>'+(s.pago?'paga':'<b style="color:var(--orange)">pendente</b>')+'</td><td>'+iaEsc(s.msg)+'</td></tr>').join('')+'</tbody></table>';
+    if(e.vencidas.qtd)h+='<h4 style="margin:12px 0 6px">⏰ Vencidas sem pagar: '+e.vencidas.qtd+' ('+fmt(e.vencidas.total)+')</h4>'+e.vencidas.itens.map(v=>'<div style="font-size:12px">• '+fD(v.vencimento)+' '+iaEsc(v.descricao)+' — '+fmt(v.valor)+'</div>').join('');
+    if(e.categorias.length)h+='<h4 style="margin:12px 0 6px">📈 Gasto acima do normal (últimos 30 dias x média)</h4>'+e.categorias.map(c=>'<div style="font-size:12px">• '+iaEsc(c.categoria)+': '+fmt(c.ultimos30)+' (média '+fmt(c.media)+')</div>').join('');
+    if(e.aumentos.length)h+='<h4 style="margin:12px 0 6px">⬆️ Conta fixa que subiu</h4>'+e.aumentos.map(x=>'<div style="font-size:12px">• '+iaEsc(x.descricao)+': '+fmt(x.de)+' → '+fmt(x.para)+' (venc. '+fD(x.vencimento)+')</div>').join('');
+    if(e.semComprovante.qtd)h+='<div style="font-size:12px;opacity:.75;margin-top:10px">📎 '+e.semComprovante.qtd+' conta(s) paga(s) há mais de 15 dias sem comprovante anexado ('+fmt(e.semComprovante.total)+')</div>';
+    return h?'<div class="panel" style="padding:12px;margin-bottom:12px"><h3 style="margin:0 0 4px">'+iaEsc(e.nome)+'</h3>'+h+'</div>':'';
+  }).join('');
+  out.innerHTML=blocos||'<div class="panel" style="padding:14px">✅ Nada estranho encontrado.</div>';
+}
+async function iaAlertasWhats(){const r=await api('POST','/api/ia/alertas-whatsapp',{});toast(r&&r.ok?(r.nada?'Nada para alertar':'Enviado no WhatsApp'):'Não enviou: '+((r&&(r.motivo||r.error))||'erro'),r&&r.ok?'success':'error');}
+let iaUltimoResumo='';
+async function iaResumo(){
+  const out=document.getElementById('ia-resumo-res'),btn=document.getElementById('ia-btn-resumo');btn.disabled=true;out.innerHTML='<i class="fas fa-spinner fa-spin"></i> Gerando resumo...';
+  try{const r=await api('POST','/api/ia/resumo-mes',{mes:document.getElementById('ia-resumo-mes').value,todas:document.getElementById('ia-resumo-todas').checked});
+    if(r.error){out.innerHTML='<div style="color:var(--red)">'+iaEsc(r.error)+'</div>';return;}
+    iaUltimoResumo=r.texto||'';out.innerHTML='<div class="panel" style="padding:14px">'+iaMd(r.texto)+'</div>'+(r.semIA?'<div style="font-size:12px;opacity:.7">(sem IA: chave do Grok não configurada)</div>':'')+(r.erroIA?'<div style="font-size:12px;color:var(--orange)">IA indisponível ('+iaEsc(r.erroIA)+') — mostrando só os números.</div>':'');
+  }finally{btn.disabled=false;}
+}
+async function iaResumoWhats(){if(!iaUltimoResumo){toast('Gere o resumo primeiro','error');return;}const r=await api('POST','/api/ia/enviar-whatsapp',{texto:'📊 *Resumo de '+document.getElementById('ia-resumo-mes').value.split('-').reverse().join('/')+'*\n\n'+iaUltimoResumo});toast(r&&r.ok?'Enviado no WhatsApp':'Não enviou: '+((r&&(r.motivo||r.error))||'erro'),r&&r.ok?'success':'error');}
+let iaExt=null;
+async function iaExtrato(){
+  const f=document.getElementById('ia-extrato-arq').files[0];if(!f){toast('Escolha o arquivo do extrato','error');return;}
+  const out=document.getElementById('ia-extrato-res'),btn=document.getElementById('ia-btn-extrato');btn.disabled=true;out.innerHTML='<i class="fas fa-spinner fa-spin"></i> Lendo o extrato... (PDF pode levar até 1 minuto)';
+  try{
+    const fd=new FormData();fd.append('arquivo',f);fd.append('dias',document.getElementById('ia-extrato-dias').value||'3');
+    const resp=await fetch('/api/ia/extrato',{method:'POST',headers:{'Authorization':'Bearer '+authToken,'X-Empresa':currentEmpresa},body:fd});
+    const r=await resp.json();
+    if(r.error||r.erro){out.innerHTML='<div style="color:var(--red)">'+iaEsc(r.error||r.erro)+'</div>';return;}
+    iaExt=r;iaExtratoRender();
+  }catch(e){out.innerHTML='<div style="color:var(--red)">Erro: '+iaEsc(e.message)+'</div>';}
+  finally{btn.disabled=false;}
+}
+function iaExtratoRender(){
+  const r=iaExt,t=r.totais,out=document.getElementById('ia-extrato-res');
+  let h='<div class="panel" style="padding:12px"><b>'+iaEsc((r.conta&&(r.conta.banco||'')+' '+(r.conta.conta||''))||'Extrato')+'</b> — '+fD(r.periodo.de)+' a '+fD(r.periodo.ate)+' · lido por '+(r.via==='ofx'?'OFX':'IA')
+    +'<br>'+t.lancamentos+' lançamentos · saídas '+fmt(t.saidas)+' · entradas '+fmt(t.entradas)+'<br>✅ '+t.conciliados+' conferem com o Acerto · <b style="color:'+(t.saidas_sem_acerto?'var(--red)':'inherit')+'">'+t.saidas_sem_acerto+' saída(s) sem lançamento ('+fmt(t.valor_saidas_sem_acerto)+')</b></div>';
+  if(r.saidas_sem_acerto.length)h+='<h4 style="margin:12px 0 6px">Saíram do banco e NÃO estão no Acerto</h4><table class="data-table" style="font-size:12px"><thead><tr><th>Data</th><th>Histórico do banco</th><th>Valor</th><th>Conta pendente com esse valor</th><th></th></tr></thead><tbody>'+r.saidas_sem_acerto.map((s,i)=>'<tr><td>'+fD(s.data)+'</td><td>'+iaEsc(s.descricao)+'</td><td>'+fmt(-s.valor)+'</td><td>'+(s.conta_pendente?'⚠️ '+iaEsc(s.conta_pendente.descricao)+' (venc. '+fD(s.conta_pendente.vencimento)+') — <b>ainda pendente</b>':'—')+'</td><td style="white-space:nowrap">'+(s.lancado?'<span style="color:var(--teal)">lançado</span>':(s.conta_pendente?'<button class="btn btn-sm btn-primary" data-ext-pagar="'+i+'">Marcar paga</button> ':'')+'<button class="btn btn-sm btn-secondary" data-ext-lancar="'+i+'">Lançar no Acerto</button>')+'</td></tr>').join('')+'</tbody></table>';
+  if(r.duplicados_no_banco.length)h+='<h4 style="margin:12px 0 6px">Saíram 2 vezes no banco (mesmo dia, valor e histórico)</h4>'+r.duplicados_no_banco.map(s=>'<div style="font-size:12px">• '+fD(s.data)+' '+iaEsc(s.descricao)+' — '+fmt(-s.valor)+'</div>').join('');
+  if(r.entradas_sem_acerto.length)h+='<details style="margin-top:12px"><summary style="cursor:pointer">Entradas no banco sem lançamento no Acerto ('+r.entradas_sem_acerto.length+')</summary>'+r.entradas_sem_acerto.map(s=>'<div style="font-size:12px">• '+fD(s.data)+' '+iaEsc(s.descricao)+' — '+fmt(s.valor)+'</div>').join('')+'</details>';
+  if(r.acerto_sem_banco.length)h+='<details style="margin-top:8px"><summary style="cursor:pointer">No Acerto, mas não achei neste extrato ('+r.acerto_sem_banco.length+') — pode ter sido pago por outra conta ou em dinheiro</summary>'+r.acerto_sem_banco.map(a=>'<div style="font-size:12px">• '+fD(a.data)+' '+iaEsc(a.descricao)+' — '+fmt(a.saida)+'</div>').join('')+'</details>';
+  out.innerHTML=h;
+  out.querySelectorAll('[data-ext-lancar]').forEach(b=>b.addEventListener('click',async()=>{const s=r.saidas_sem_acerto[+b.dataset.extLancar];const desc=prompt('Descrição para o Acerto:',s.descricao);if(!desc)return;try{const x=await api('POST','/api/acerto',{data:s.data,descricao:desc,entrada:0,saida:-s.valor,categoria:'Outros',fornecedor:'',recorrente:false,tipo_nota:''});if(x&&x.ok){s.lancado=true;toast('Lançado no Acerto');iaExtratoRender();}}catch(e){}}));
+  out.querySelectorAll('[data-ext-pagar]').forEach(b=>b.addEventListener('click',async()=>{const s=r.saidas_sem_acerto[+b.dataset.extPagar];const quem=prompt('Pago por (nome):',currentUser&&currentUser.nome||'');if(!quem)return;try{const x=await api('PUT','/api/contas-pagar/'+s.conta_pendente.id,{pago_por:quem});if(x&&x.ok){s.lancado=true;toast('Conta marcada como paga (foi para o Acerto)');iaExtratoRender();}}catch(e){}}));
+}
+Object.assign(window.NR,{iaPerguntar,iaAlertas,iaAlertasWhats,iaResumo,iaResumoWhats,iaExtrato});
+
 checkAuth();
 })();
