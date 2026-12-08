@@ -74,7 +74,7 @@ function horasDesde(iso) { return iso ? (Date.now() - new Date(iso).getTime()) /
 const STOP = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'com', 'para', 'pra', 'um', 'uma', 'o', 'a', 'os', 'as', 'tem', 'voces', 'vcs', 'quanto', 'custa', 'preco', 'valor', 'qual', 'quero', 'ai', 'na', 'no', 'loja']);
 // o cadastro do InterNews é abreviado ("G. ROUPA 6P", "REFRIG. CONSUL", "LAVAD. 10K", "JOGO CAMA CAS.")
 const FRASES = [[/(\d+)\s*portas?\b/g, '$1p'], [/(\d+)\s*bocas?\b/g, '$1b'], [/(\d+)\s*(polegadas|pol)\b/g, '$1'], [/(\d+)\s*(kg|quilos?)\b/g, '$1k'], [/guarda[\s-]*roupas?/g, 'g roupa'], [/maquina de lavar( roupas?)?|lavadora|lava roupas?/g, 'lavad'], [/micro[\s-]*ondas/g, 'microondas'], [/ar[\s-]*condicionado/g, 'ar condic'], [/cama box|box cama/g, 'box'], [/jogo de cama/g, 'jogo cama']];
-const SINON = { geladeira: ['refrig', 'geladeira'], refrigerador: ['refrig'], televisao: ['tv'], televisor: ['tv'], tv: ['tv'], colchao: ['colchao', 'colc'], colchoes: ['colchao', 'colc'], travesseiro: ['travesseiro', 'trav'],
+const SINON = { geladeira: ['refrig', 'geladeira'], refrigerador: ['refrig'], televisao: ['tv'], televisor: ['tv'], tv: ['tv'], colchao: ['colchao'], colchoes: ['colchao'], travesseiro: ['travesseiro'],
   casal: ['casal', 'cas'], solteiro: ['solteiro', 'solt'], queen: ['queen', 'quee'], king: ['king'], bicicleta: ['bicic', 'bicicleta'], bike: ['bicic'], cadeira: ['cadeira', 'cad'], ventilador: ['ventil'],
   celular: ['celular', 'smartphone'], fogao: ['fogao'], sofa: ['sofa'], armario: ['armario', 'arm'], cozinha: ['cozinha', 'coz'], tenis: ['tenis'], sapato: ['sapato', 'sapat'], microondas: ['microondas', 'micro'] };
 function buscarProdutos(termos, limite) {
@@ -89,7 +89,7 @@ function buscarProdutos(termos, limite) {
     let m = 0;
     for (const d of palavras) {
       if (d.w === a || d.w === a.replace(/s$/, '') || a === d.w.replace(/s$/, '')) return 2;
-      if ((d.ab || d.w.length >= 5) && d.w.length >= 3 && a.length > d.w.length && a.startsWith(d.w)) m = 1;
+      if (d.ab && d.w.length >= 3 && a.length > d.w.length && a.startsWith(d.w)) m = 1;
       else if (a.length >= 4 && d.w.startsWith(a) && d.w.length - a.length <= 2) m = 1;
     }
     return m;
@@ -104,7 +104,56 @@ function buscarProdutos(termos, limite) {
     for (const v of notas) if (v) { n++; pts += v; }
     if (n >= minimo && (t.length === 1 || notas[0] || n === t.length)) res.push({ p, n, pts, inicio: alts[0].some(x => nota([palavras[0] || { w: '' }], x)) ? 1 : 0 });
   }
-  return res.sort((a, b) => b.n - a.n || b.inicio - a.inicio || b.pts - a.pts || a.p.venda - b.p.venda).slice(0, limite || 6).map(x => x.p);
+  // se há produtos que batem com TUDO o que foi pedido, fica só com eles; e prefere o produto principal ao acessório
+  // ("COLC. CAS." antes de "CAPA P/ COLC.", "G. ROUPA 6P" antes de "PES P/ G. ROUPA")
+  let base = res.filter(x => x.n === t.length);
+  if (!base.length) base = res;
+  const principais = base.filter(x => x.inicio);
+  if (principais.length >= 2) base = principais;
+  return base.sort((a, b) => b.n - a.n || b.inicio - a.inicio || b.pts - a.pts || a.p.venda - b.p.venda).slice(0, limite || 6).map(x => x.p);
+}
+
+// ---------- resposta de produtos (organizada) ----------
+// "COLC. CAS. D28 16CM PAROPAS" -> "Colchão Casal D28 16cm Paropas"
+const ABREV = { 'colc': 'Colchão', 'cas': 'Casal', 'solt': 'Solteiro', 'g': 'Guarda-roupa', 'refrig': 'Geladeira', 'dup': 'Duplex', 'lavad': 'Lavadora', 'bicic': 'Bicicleta', 'trav': 'Travesseiro',
+  'conj': 'Conjunto', 'inf': 'Infantil', 'masc': 'Masculino', 'fem': 'Feminino', 'ind': 'Industrial', 'cad': 'Cadeira', 'arm': 'Armário', 'coz': 'Cozinha', 'est': 'Estampado', 'juv': 'Juvenil', 'secret': 'Secretária', 'horiz': 'Horizontal', 'vert': 'Vertical', 'ventil': 'Ventilador', 'anat': 'Anatômico', 'sup': 'Suporte' };
+const MINUSC = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'com', 'para', 'sem']);
+function nomeBonito(desc) {
+  let s = String(desc || '').replace(/^\.+/, '').trim()
+    .replace(/\bG\.\s*ROUPA\b/i, 'GUARDA-ROUPA').replace(/\bF\.\s*FR(?:EE|E)?\b/i, 'FROST FREE').replace(/\bR\/N\b/i, 'RECÉM-NASCIDO')
+    .replace(/\bC\//gi, 'COM ').replace(/\bS\//gi, 'SEM ').replace(/\bP\//gi, 'PARA ')
+    .replace(/\b(\d+)P\b/g, '$1 PORTAS').replace(/\b(\d+)B\b/g, '$1 BOCAS').replace(/\b(\d+(?:[.,]\d+)?)K\b/g, '$1 KG').replace(/\b(\d+) P\. /g, '$1" ');
+  return s.split(/\s+/).map((w, i) => {
+    const k = w.toLowerCase().replace(/\.$/, '');
+    if (ABREV[k] && /\.$/.test(w)) return ABREV[k];
+    if (/\d/.test(w) || w.length <= 2 && !MINUSC.has(k) && !/[aeiou]/.test(k)) return w.replace(/CM\b/, 'cm');
+    if (i > 0 && MINUSC.has(k)) return k;
+    return k.charAt(0).toUpperCase() + k.slice(1);
+  }).join(' ').replace(/\s+/g, ' ').trim();
+}
+// grupos por tamanho/tipo quando a pergunta é genérica ("tem colchão?")
+const TAMANHOS = [['Casal', /\b(cas|casal)\b/], ['Queen', /\bque+n\b/], ['King', /\bking\b/], ['Solteiro', /\b(solt|solteiro|viuva)\b/], ['Berço / infantil', /\b(berco|baby|bebe|inf|infantil|r\/n)\b/]];
+function grupoDe(p) { const d = semAcento(p.descricao).replace(/[.]/g, ' '); for (const [n, re] of TAMANHOS) if (re.test(d)) return n; return 'Outros'; }
+// opções espalhadas pela faixa de preço (não só as mais baratas)
+function espalhar(l, n) { const s = l.slice().sort((a, b) => a.venda - b.venda); if (s.length <= n) return s; const out = []; for (let i = 0; i < n; i++) out.push(s[Math.round(i * (s.length - 1) / (n - 1))]); return [...new Set(out)]; }
+function linhaProd(p, i) { return (i + 1) + '. ' + nomeBonito(p.descricao) + ' — *' + fmtV(p.venda) + '*'; }
+function textoProdutos(termos, achados, comFaixa) {
+  const rodape = '\n\n_Preços à vista, estoque de ' + fmtD(String(snap.base_em || '').substring(0, 10)) + '. Parcelamos no carnê!_\nPara comprar ou reservar, responda *4* que chamo uma vendedora.';
+  const faixa = l => { const v = l.map(p => p.venda); return fmtV(Math.min(...v)) + (v.length > 1 ? ' a ' + fmtV(Math.max(...v)) : ''); };
+  const grupos = {};
+  for (const p of achados) (grupos[grupoDe(p)] = grupos[grupoDe(p)] || []).push(p);
+  const nomes = Object.keys(grupos).filter(g => g !== 'Outros');
+  const generica = !comFaixa && achados.length > 8 && nomes.length >= 2 && semAcento(termos).split(/\s+/).filter(Boolean).length <= 1;
+  if (generica) {
+    const ordem = TAMANHOS.map(t => t[0]).concat(['Outros']).filter(g => grupos[g]);
+    return '🛏️ Temos *' + achados.length + ' opções* de ' + termos + ' com estoque:\n\n'
+      + ordem.map(g => '• *' + g + '*: ' + grupos[g].length + ' modelo(s), de ' + faixa(grupos[g])).join('\n')
+      + '\n\nQual tamanho você procura? Se quiser, me diga também até quanto quer gastar que eu te mostro as melhores opções. 😊' + rodape;
+  }
+  const lista = espalhar(achados, 6);
+  return '🛋️ Encontrei *' + achados.length + '* opção(ões) com estoque' + (achados.length > 1 ? ' (de ' + faixa(achados) + ')' : '') + ':\n\n'
+    + lista.map(linhaProd).join('\n')
+    + (achados.length > lista.length ? '\n\nTem mais modelos — quer ver os mais em conta, os melhores, ou de alguma marca?' : '') + rodape;
 }
 
 // ---------- carnê ----------
@@ -144,8 +193,8 @@ async function entender(cv, texto, c) {
     system: 'Você é a atendente virtual da NR Casa Nunes Rocha (loja de móveis, eletro, cama-mesa-banho e utilidades, Minas Gerais). Classifique a mensagem do cliente. Responda só JSON.',
     texto: 'Informações da loja (use SOMENTE isto para perguntas sobre a loja):\n' + (c.loja || '(sem informações cadastradas)')
       + '\n\nConversa recente:\n' + (hist || '(início)') + '\n\nNova mensagem do cliente: "' + texto + '"'
-      + '\n\nResponda {"intencao":"carne|produto|loja|atendente|saudacao|outro","busca":"termos do produto (ex.: guarda-roupa casal 6 portas), só se intencao=produto","resposta":"texto curto e simpático SÓ para intencao loja/saudacao/outro, usando apenas as informações da loja; se não souber, deixe vazio","precisa_pessoa":true/false}'
-      + '\n- carne = perguntas sobre parcelas, carnê, quanto deve, 2ª via, vencimento, pagamento de prestação.\n- produto = se tem, preço, modelos, cores.\n- atendente = quer falar com pessoa/vendedora, reclamação, troca, assistência, entrega de compra, negociação, desconto, comprar/reservar.\n- precisa_pessoa=true se a resposta depende de algo que você não sabe.',
+      + '\n\nResponda {"intencao":"carne|produto|loja|atendente|saudacao|outro","busca":"termos do produto (ex.: colchão casal, guarda-roupa 6 portas), só se intencao=produto. Se o cliente está REFINANDO a busca anterior (ex.: respondeu só \"casal\", \"mais barato\", \"até 1000\", \"da Paropas\"), junte com o produto da conversa (ex.: \"colchão casal\")","preco_min":0,"preco_max":0,"resposta":"texto curto e simpático SÓ para intencao loja/saudacao/outro, usando apenas as informações da loja; se não souber, deixe vazio","precisa_pessoa":true/false}'
+      + '\n- carne = perguntas sobre parcelas, carnê, quanto deve, 2ª via, vencimento, pagamento de prestação.\n- produto = se tem, preço, modelos, cores, medidas; também respostas que refinam uma busca de produto anterior (tamanho, marca, faixa de preço). preco_max/preco_min só se o cliente falar valor ("até 1500" → preco_max 1500); "mais barato" sem valor → deixe 0.\n- atendente = quer falar com pessoa/vendedora, reclamação, troca, assistência, entrega de compra, negociação, desconto, comprar/reservar.\n- precisa_pessoa=true se a resposta depende de algo que você não sabe.',
   });
 }
 
@@ -203,11 +252,13 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
   }
   if (ic === 'produto') {
     const termos = intent.busca || texto;
-    const achados = buscarProdutos(termos, 6);
-    deps.registrar('clientes', 'Produto "' + termos + '" para ' + numero + ': ' + achados.length + ' resultado(s)');
-    if (!achados.length) return enviar(prefixo + 'Não encontrei "' + termos + '" com estoque agora. Uma vendedora pode ver modelos parecidos ou encomenda — quer que eu chame? (responda 4)');
-    return enviar(prefixo + '🛋️ Encontrei com estoque:\n' + achados.map(p => '• ' + p.descricao + (p.marca ? ' (' + p.marca + ')' : '') + ' — *' + fmtV(p.venda) + '* à vista' + (p.prazo && p.prazo > p.venda + 0.01 ? ' · a prazo ' + fmtV(p.prazo) : '')).join('\n')
-      + '\n\n_Preços e estoque de ' + fmtD(String(snap.base_em || '').substring(0, 10)) + ', sujeitos a alteração. Parcelamos no carnê!_ Para comprar ou reservar, responda *4* que chamo uma vendedora.');
+    let achados = buscarProdutos(termos, 400);
+    const pmin = parseFloat(intent.preco_min) || 0, pmax = parseFloat(intent.preco_max) || 0;
+    if (pmin) achados = achados.filter(p => p.venda >= pmin);
+    if (pmax) achados = achados.filter(p => p.venda <= pmax);
+    deps.registrar('clientes', 'Produto "' + termos + '"' + (pmin || pmax ? ' (' + (pmin || '') + '-' + (pmax || '') + ')' : '') + ' para ' + numero + ': ' + achados.length + ' resultado(s)');
+    if (!achados.length) return enviar(prefixo + 'Não encontrei *' + termos + '*' + (pmax || pmin ? ' nessa faixa de preço' : '') + ' com estoque agora. 😕\nUma vendedora pode ver modelos parecidos ou encomenda — quer que eu chame? (responda *4*)');
+    return enviar(prefixo + textoProdutos(termos, achados, !!(pmin || pmax)));
   }
   if (ic === 'atendente' || intent.precisa_pessoa) {
     await enviar(prefixo + 'Certo! Vou chamar uma pessoa da loja para continuar com você. Aguarde um instante, por favor. 🙏');
