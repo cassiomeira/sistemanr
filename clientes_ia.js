@@ -122,7 +122,7 @@ function nomeBonito(desc) {
   let s = String(desc || '').replace(/^\.+/, '').trim()
     .replace(/\bG\.\s*ROUPA\b/i, 'GUARDA-ROUPA').replace(/\bF\.\s*FR(?:EE|E)?\b/i, 'FROST FREE').replace(/\bR\/N\b/i, 'RECÉM-NASCIDO')
     .replace(/\bC\//gi, 'COM ').replace(/\bS\//gi, 'SEM ').replace(/\bP\//gi, 'PARA ')
-    .replace(/\b(\d+)P\b/g, '$1 PORTAS').replace(/\b(\d+)B\b/g, '$1 BOCAS').replace(/\b(\d+(?:[.,]\d+)?)K\b/g, '$1 KG').replace(/\b(\d+) P\. /g, '$1" ');
+    .replace(/\b(\d+)P\b/g, (m0, n) => /\b(G\.?\s*ROUPA|GUARDA|ROUPEIRO|ARM|REFRIG|GELAD|BALC|COZ|ESTANTE|RACK|CRISTALEIRA|SAPATEIRA|BUFFET|PORTAS?)\b/i.test(desc) ? n + ' PORTAS' : m0).replace(/\b(\d+)B\b/g, '$1 BOCAS').replace(/\b(\d+(?:[.,]\d+)?)K\b/g, '$1 KG').replace(/\b(\d+) P\. /g, '$1" ');
   return s.split(/\s+/).map((w, i) => {
     const k = w.toLowerCase().replace(/\.$/, '');
     if (ABREV[k] && /\.$/.test(w)) return ABREV[k];
@@ -384,7 +384,7 @@ async function acharFoto(p, opt) {
   diag.download_s = (Date.now() - t0) / 1000; diag.baixadas = imgs.length;
   t0 = Date.now();
   const verif = await Promise.all(imgs.map(img => deps.grok.perguntarJson(cfg, { system: 'Você confere fotos de produtos para uma loja. Responda só JSON.', imagens: [{ buffer: img.buf, mimeType: img.mime }],
-    texto: 'Produto da loja: "' + nome + '" (cadastro: "' + p.descricao + '"' + (p.marca ? ', marca ' + p.marca : '') + ').\nEsta imagem serve como foto ilustrativa DESSE produto para mandar ao cliente? Precisa ser o mesmo tipo de produto e, quando o cadastro tem marca/modelo, a mesma marca/modelo (se a imagem mostrar claramente outra marca/modelo, NÃO serve). Não serve: montagem com vários produtos diferentes, banner com muito texto, logo, foto de outra coisa, imagem ruim.\nResponda {"serve":true/false,"motivo":"curto"}' }).catch(e => ({ serve: false, motivo: 'erro: ' + e.message }))));
+    texto: 'Produto da loja: "' + nome + '" (cadastro: "' + p.descricao + '"' + (p.marca ? ', marca ' + p.marca : '') + ').\nEndereço da imagem: ' + img.url + '\nEsta imagem serve como foto ilustrativa DESSE produto para mandar ao cliente? Precisa ser o mesmo tipo de produto e, quando o cadastro tem marca/modelo, a mesma marca/modelo. NÃO serve se a imagem OU o endereço da imagem indicarem outra marca, outro modelo/linha, outro tamanho/medida (cm, polegadas, litros, kg, lugares, portas) ou outra versão. Não serve: montagem com vários produtos diferentes, banner com muito texto, logo, foto de outra coisa, imagem ruim.\nResponda {"serve":true/false,"motivo":"curto"}' }).catch(e => ({ serve: false, motivo: 'erro: ' + e.message }))));
   diag.conferencia_s = (Date.now() - t0) / 1000; diag.veredictos = verif.map((v, k) => ({ url: imgs[k].url, serve: v.serve === true, motivo: v.motivo }));
   const k = verif.findIndex(v => v.serve === true);
   if (k >= 0) {
