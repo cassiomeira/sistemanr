@@ -372,7 +372,8 @@ async function acharFoto(p, opt) {
   const cfg = deps.grokCfg();
   const nome = nomeBonito(p.descricao) + (p.marca && !semAcento(p.descricao).includes(semAcento(p.marca)) ? ' ' + p.marca : '');
   let t0 = Date.now();
-  const urls = (await deps.grok.buscarImagens(cfg, nome + '\n(no cadastro da loja: "' + p.descricao + '")')).slice(0, 6);
+  const cfgB = Object.assign({}, cfg, { modelo: opt.modelo || deps.lerConfig().grok_modelo_fotos || cfg.modelo });
+  const urls = (await deps.grok.buscarImagens(cfgB, nome + '\n(no cadastro da loja: "' + p.descricao + '")')).slice(0, 6);
   diag.busca_s = (Date.now() - t0) / 1000; diag.urls = urls;
   t0 = Date.now();
   const imgs = (await Promise.all(urls.map(u => baixarImagem(u).then(img => img && Object.assign(img, { url: u }))))).filter(Boolean).slice(0, 4);
@@ -392,12 +393,12 @@ async function acharFoto(p, opt) {
   idx[chave] = { nenhuma: true, em: Date.now() }; fotosSalvar(idx);
   return null;
 }
-async function testarFoto(busca) {
+async function testarFoto(busca, modelo) {
   const l = buscarProdutos(busca, 5);
   if (!l.length) return { erro: 'produto não encontrado no estoque' };
   const diag = { produto: l[0].descricao, marca: l[0].marca };
   const t0 = Date.now();
-  try { const f = await acharFoto(l[0], { semCache: true, diag }); diag.achou = f ? f.url : null; } catch (e) { diag.erro = e.message; }
+  try { const f = await acharFoto(l[0], { semCache: true, diag, modelo }); diag.achou = f ? f.url : null; } catch (e) { diag.erro = e.message; }
   diag.total_s = (Date.now() - t0) / 1000;
   return diag;
 }

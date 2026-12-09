@@ -1586,7 +1586,8 @@ app.post('/api/clientes-ia/config', adminOnly, (req, res) => {
   res.json({ ok: true, chave });
 });
 // Simula uma conversa (sem WhatsApp): mostra o que o robô responderia a um cliente com esse número
-app.post('/api/clientes-ia/testar-foto', adminOnly, async (req, res) => { try { res.json(await clientesIA.testarFoto(String(req.body.busca || ''))); } catch (e) { res.json({ error: e.message }); } });
+app.get('/api/clientes-ia/modelos', adminOnly, async (req, res) => { try { const k = whatsapp.grokCfg().apiKey; const r = await fetch('https://api.x.ai/v1/models', { headers: { Authorization: 'Bearer ' + k } }); const d = await r.json(); res.json((d.data || []).map(m => m.id)); } catch (e) { res.json({ error: e.message }); } });
+app.post('/api/clientes-ia/testar-foto', adminOnly, async (req, res) => { try { res.json(await clientesIA.testarFoto(String(req.body.busca || ''), req.body.modelo || '')); } catch (e) { res.json({ error: e.message }); } });
 app.post('/api/clientes-ia/simular', adminOnly, async (req, res) => {
   try {
     const saida = [];
