@@ -429,7 +429,7 @@ async function executarFerramenta(nome, a, cv, ctx) {
   if (nome === 'enviar_foto') return ferFoto(a, cv, ctx);
   if (nome === 'buscar_produtos') return ferBuscar(a, cv, ctx);
   if (nome === 'consultar_carne') return ferCarne(cv, ctx);
-  if (nome === 'chamar_pessoa') { ctx.chamar = String(a.motivo || '') || 'pedido do cliente'; return { ok: true, obs: 'A equipe será avisada agora. Diga ao cliente, em uma frase, que uma pessoa da loja vai continuar o atendimento em instantes. Não faça pergunta.' }; }
+  if (nome === 'chamar_pessoa') { ctx.chamar = String(a.motivo || '') || 'pedido do cliente'; return { ok: true, obs: 'A equipe da loja será avisada agora (não uma pessoa específica). Diga ao cliente, em uma frase, que uma vendedora/pessoa da loja vai continuar o atendimento em instantes. Se ele pediu alguém pelo nome, diga que vai passar o recado para a equipe — não afirme que essa pessoa já foi avisada. Não faça pergunta.' }; }
   return { erro: 'ferramenta desconhecida' };
 }
 function valorForaDosDados(t, cv) {
@@ -491,6 +491,8 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
   const c = cfgC();
   const cv = conversas[jid] = conversas[jid] || { hist: [] };
   const agora = Date.now();
+  cv.simulado = !!simulado;
+  if (simulado && cv.pausadoAte) cv.pausadoAte = 0; // teste do dono não fica preso no silêncio
   if (cv.pausadoAte && cv.pausadoAte > agora) { cv.hist.push({ de: 'cliente', t: texto }); return { pausado: true }; }
   if (cv.ultima && agora - cv.ultima > 2 * 3600000) { cv.hist = []; cv.aguardandoCpf = false; }
   cv.ultima = agora;
@@ -515,6 +517,7 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
       const r = await agente(cv, conteudo, ctx);
       deps.registrar('clientes', 'IA (' + (cfgIA.modelo || '') + ') respondeu ' + numero + (r.consultas ? ' — ' + r.consultas + ' consulta(s)' : ''));
       await enviar(prefixo + r.texto);
+      if (ctx.chamar) cv.motivoChamar = ctx.chamar;
       if (ctx.chamar) await chamarPessoa(jid, numero, texto, cv, nomeContato, enviarFn);
       return true;
     } catch (e) { deps.registrar('aviso', 'Clientes: a IA falhou (' + e.message + ') — respondi com texto pronto'); return false; }
@@ -607,11 +610,14 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
 
 async function chamarPessoa(jid, numero, texto, cv, nomeContato, enviarFn) {
   if (enviarFn) { enviarFn('[simulação: aqui a equipe seria avisada e o robô ficaria 2h em silêncio nesta conversa]'); return; }
-  pausar(jid, 2);
+  // teste do dono com #cliente: avisa a equipe, mas não silencia (senão o próprio teste trava por 2h)
+  const teste = !!cv.simulado;
+  if (!teste) pausar(jid, 2);
   const c = cfgC();
+  const motivo = cv.motivoChamar; cv.motivoChamar = '';
   const resumo = cv.hist.slice(-6).map(h => (h.de === 'cliente' ? '👤 ' : '🤖 ') + h.t).join('\n');
-  deps.registrar('clientes', 'Cliente pediu atendimento: ' + (nomeContato || '') + ' ' + numero);
-  try { await deps.avisarEquipe('🙋 *Cliente pedindo atendimento* — ' + (nomeContato || 'sem nome') + ' (' + numero + ')\n' + resumo + '\n\n(o robô fica em silêncio nessa conversa por 2h)', c.aviso); } catch (e) {}
+  deps.registrar('clientes', 'Cliente pediu atendimento: ' + (nomeContato || '') + ' ' + numero + (motivo ? ' — ' + motivo : ''));
+  try { await deps.avisarEquipe('🙋 *Cliente pedindo atendimento* — ' + (nomeContato || 'sem nome') + ' (' + numero + ')' + (motivo ? '\nMotivo: ' + motivo : '') + '\n' + resumo + '\n\n' + (teste ? '(teste com #cliente: o robô NÃO ficou em silêncio; com cliente real fica 2h)' : '(o robô fica em silêncio nessa conversa por 2h)'), c.aviso); } catch (e) {}
 }
 
 module.exports = { testarFoto, init, receberSnapshot, info, deveAtender, ativo, atender, pausar, buscarProdutos, textoCarne, chaveFone, hashDoc, _conversas: conversas };
