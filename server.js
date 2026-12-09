@@ -1586,6 +1586,7 @@ app.post('/api/clientes-ia/config', adminOnly, (req, res) => {
   res.json({ ok: true, chave });
 });
 // Simula uma conversa (sem WhatsApp): mostra o que o robô responderia a um cliente com esse número
+app.post('/api/clientes-ia/testar-foto', adminOnly, async (req, res) => { try { res.json(await clientesIA.testarFoto(String(req.body.busca || ''))); } catch (e) { res.json({ error: e.message }); } });
 app.post('/api/clientes-ia/simular', adminOnly, async (req, res) => {
   try {
     const saida = [];

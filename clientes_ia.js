@@ -294,7 +294,7 @@ function sistemaAgente(nomeContato) {
     + '- Termine com uma pergunta que faça a conversa andar (menos quando passar para uma pessoa).\n'
     + '- Mensagens enxutas (até ~12 linhas), lista só quando mostrar opções, *negrito* do WhatsApp só em preço ou no essencial, no máximo 2 emojis.\n\n'
     + 'FERRAMENTAS E VERDADE:\n'
-    + '- Antes de dizer se tem ou não um produto, ou de falar qualquer preço, CONSULTE buscar_produtos (pode consultar várias vezes, com termos diferentes). Nunca diga "tem sim" sem ter consultado.\n'
+    + '- Antes de dizer se tem ou não um produto, ou de falar qualquer preço, CONSULTE buscar_produtos (se não achar de primeira, tente no máximo mais 1 ou 2 termos diferentes). Nunca diga "tem sim" sem ter consultado.\n'
     + '- Use SOMENTE o que as ferramentas e as informações da loja dizem. Nunca invente produto, preço, estoque, prazo, desconto, frete, entrega, valor de parcela ou condição de pagamento. Não calcule parcelas. Preços exatamente como vieram (são à vista).\n'
     + '- Foto: se o cliente pedir foto ou quiser ver, use enviar_foto (a foto chega antes da sua mensagem). Diga que é uma foto ilustrativa e que cor/detalhes podem variar um pouco. Se não achar foto, ofereça pedir para uma vendedora. Nunca mande link.\n'
     + '- Carnê: só com consultar_carne. Não peça dados pessoais além do CPF quando a ferramenta pedir.\n'
@@ -305,6 +305,8 @@ function sistemaAgente(nomeContato) {
 }
 function addValores(cv, l) { for (const v of l) { const n = Math.round(parseFloat(v) * 100) / 100; if (n > 0 && !cv.valores.includes(n)) cv.valores.push(n); } if (cv.valores.length > 3000) cv.valores = cv.valores.slice(-3000); }
 function ferBuscar(a, cv, ctx) {
+  ctx.buscas = (ctx.buscas || 0) + 1;
+  if (ctx.buscas > 4) return { erro: 'limite de buscas nesta mensagem; responda com o que já encontrou (ou diga que não achou e ofereça uma vendedora)' };
   if (!snap) return { erro: 'catálogo indisponível agora; ofereça chamar uma vendedora' };
   const busca = String(a.busca || '').trim();
   let l = buscarProdutos(busca, 400);
@@ -359,34 +361,45 @@ async function baixarImagem(url) {
     return { buf, mime: mime === 'image/jpg' ? 'image/jpeg' : mime };
   } catch (e) { return null; } finally { clearTimeout(tm); }
 }
-async function acharFoto(p) {
+async function acharFoto(p, opt) {
+  opt = opt || {};
+  const diag = opt.diag || {};
   const chave = semAcento(p.descricao).replace(/\s+/g, ' ').trim();
   const idx = fotosIdx(), ja = idx[chave];
   const arqDe = n => path.join(dir(), 'fotos', n);
-  if (ja && ja.arquivo && fs.existsSync(arqDe(ja.arquivo))) return { buf: fs.readFileSync(arqDe(ja.arquivo)), mime: ja.mime, url: ja.url, cache: true };
-  if (ja && ja.nenhuma && Date.now() - ja.em < 7 * 86400000) return null;
+  if (!opt.semCache && ja && ja.arquivo && fs.existsSync(arqDe(ja.arquivo))) return { buf: fs.readFileSync(arqDe(ja.arquivo)), mime: ja.mime, url: ja.url, cache: true };
+  if (!opt.semCache && ja && ja.nenhuma && Date.now() - ja.em < 86400000) return null;
   const cfg = deps.grokCfg();
   const nome = nomeBonito(p.descricao) + (p.marca && !semAcento(p.descricao).includes(semAcento(p.marca)) ? ' ' + p.marca : '');
+  let t0 = Date.now();
   const urls = (await deps.grok.buscarImagens(cfg, nome + '\n(no cadastro da loja: "' + p.descricao + '")')).slice(0, 6);
-  let tentadas = 0;
-  for (const url of urls) {
-    const img = await baixarImagem(url);
-    if (!img) continue;
-    if (++tentadas > 3) break;
-    let v = {};
-    try {
-      v = await deps.grok.perguntarJson(cfg, { system: 'Você confere fotos de produtos para uma loja. Responda só JSON.', imagens: [{ buffer: img.buf, mimeType: img.mime }],
-        texto: 'Produto da loja: "' + nome + '" (cadastro: "' + p.descricao + '"' + (p.marca ? ', marca ' + p.marca : '') + ').\nEsta imagem serve como foto ilustrativa DESSE produto para mandar ao cliente? Precisa ser o mesmo tipo de produto e, quando o cadastro tem marca/modelo, a mesma marca/modelo (se a imagem mostrar outra marca/modelo, NÃO serve). Não serve: montagem com vários produtos, banner/propaganda com muito texto, logo, foto de outra coisa, imagem cortada ou ruim.\nResponda {"serve":true/false,"motivo":"curto"}' });
-    } catch (e) { v = {}; }
-    if (v.serve === true) {
-      const nomeArq = crypto.createHash('md5').update(chave).digest('hex').slice(0, 16) + (img.mime === 'image/png' ? '.png' : '.jpg');
-      try { fs.mkdirSync(arqDe(''), { recursive: true }); fs.writeFileSync(arqDe(nomeArq), img.buf); } catch (e) {}
-      idx[chave] = { arquivo: nomeArq, mime: img.mime, url, em: Date.now() }; fotosSalvar(idx);
-      return { buf: img.buf, mime: img.mime, url };
-    }
+  diag.busca_s = (Date.now() - t0) / 1000; diag.urls = urls;
+  t0 = Date.now();
+  const imgs = (await Promise.all(urls.map(u => baixarImagem(u).then(img => img && Object.assign(img, { url: u }))))).filter(Boolean).slice(0, 4);
+  diag.download_s = (Date.now() - t0) / 1000; diag.baixadas = imgs.length;
+  t0 = Date.now();
+  const verif = await Promise.all(imgs.map(img => deps.grok.perguntarJson(cfg, { system: 'Você confere fotos de produtos para uma loja. Responda só JSON.', imagens: [{ buffer: img.buf, mimeType: img.mime }],
+    texto: 'Produto da loja: "' + nome + '" (cadastro: "' + p.descricao + '"' + (p.marca ? ', marca ' + p.marca : '') + ').\nEsta imagem serve como foto ilustrativa DESSE produto para mandar ao cliente? Precisa ser o mesmo tipo de produto e, quando o cadastro tem marca/modelo, a mesma marca/modelo (se a imagem mostrar claramente outra marca/modelo, NÃO serve). Não serve: montagem com vários produtos diferentes, banner com muito texto, logo, foto de outra coisa, imagem ruim.\nResponda {"serve":true/false,"motivo":"curto"}' }).catch(e => ({ serve: false, motivo: 'erro: ' + e.message }))));
+  diag.conferencia_s = (Date.now() - t0) / 1000; diag.veredictos = verif.map((v, k) => ({ url: imgs[k].url, serve: v.serve === true, motivo: v.motivo }));
+  const k = verif.findIndex(v => v.serve === true);
+  if (k >= 0) {
+    const img = imgs[k];
+    const nomeArq = crypto.createHash('md5').update(chave).digest('hex').slice(0, 16) + (img.mime === 'image/png' ? '.png' : '.jpg');
+    try { fs.mkdirSync(arqDe(''), { recursive: true }); fs.writeFileSync(arqDe(nomeArq), img.buf); } catch (e) {}
+    idx[chave] = { arquivo: nomeArq, mime: img.mime, url: img.url, em: Date.now() }; fotosSalvar(idx);
+    return { buf: img.buf, mime: img.mime, url: img.url };
   }
   idx[chave] = { nenhuma: true, em: Date.now() }; fotosSalvar(idx);
   return null;
+}
+async function testarFoto(busca) {
+  const l = buscarProdutos(busca, 5);
+  if (!l.length) return { erro: 'produto não encontrado no estoque' };
+  const diag = { produto: l[0].descricao, marca: l[0].marca };
+  const t0 = Date.now();
+  try { const f = await acharFoto(l[0], { semCache: true, diag }); diag.achou = f ? f.url : null; } catch (e) { diag.erro = e.message; }
+  diag.total_s = (Date.now() - t0) / 1000;
+  return diag;
 }
 async function ferFoto(a, cv, ctx) {
   const alvo = semAcento(a.produto || '').trim();
@@ -592,4 +605,4 @@ async function chamarPessoa(jid, numero, texto, cv, nomeContato, enviarFn) {
   try { await deps.avisarEquipe('🙋 *Cliente pedindo atendimento* — ' + (nomeContato || 'sem nome') + ' (' + numero + ')\n' + resumo + '\n\n(o robô fica em silêncio nessa conversa por 2h)', c.aviso); } catch (e) {}
 }
 
-module.exports = { init, receberSnapshot, info, deveAtender, ativo, atender, pausar, buscarProdutos, textoCarne, chaveFone, hashDoc, _conversas: conversas };
+module.exports = { testarFoto, init, receberSnapshot, info, deveAtender, ativo, atender, pausar, buscarProdutos, textoCarne, chaveFone, hashDoc, _conversas: conversas };
