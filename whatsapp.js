@@ -150,6 +150,18 @@ async function atualizarGrupos() {
 }
 
 // ---------- utilidades de mensagem ----------
+// mensagem que foi destacada/respondida (texto ou legenda), sem a marca do robô e o "[teste como ...]"
+function mensagemCitada(msg) {
+  for (const k of Object.keys(msg || {})) {
+    const ci = msg[k] && typeof msg[k] === 'object' && msg[k].contextInfo;
+    if (!ci || !ci.quotedMessage) continue;
+    const q = desembrulhar(ci.quotedMessage);
+    let t = q.conversation || (q.extendedTextMessage && q.extendedTextMessage.text) || (q.imageMessage && q.imageMessage.caption) || (q.videoMessage && q.videoMessage.caption) || (q.documentMessage && (q.documentMessage.caption || q.documentMessage.fileName)) || '';
+    t = String(t).replace(/^\s*🤖\s*/, '').replace(/^\[teste como [^\]]*\]\s*/, '').trim().slice(0, 600);
+    return { texto: t, foto: !!q.imageMessage };
+  }
+  return null;
+}
 function desembrulhar(msg) {
   let m = msg || {};
   for (let i = 0; i < 6; i++) {
@@ -752,6 +764,9 @@ async function tratarMensagem(m) {
           if (!tCli) tCli = '(cliente mandou um áudio que não consegui entender)';
         } else if (!sim && med && !tCli) tCli = '(cliente mandou uma foto/arquivo sem texto)';
         if (!tCli) return;
+        // cliente respondeu destacando uma mensagem (ex.: a foto de um produto): a IA precisa saber qual
+        const cit = mensagemCitada(msg);
+        if (cit) tCli = '[O cliente destacou (respondeu) esta mensagem' + (cit.foto ? ', que é uma foto' : '') + ': "' + (cit.texto || '(sem texto)') + '"]\n' + tCli;
         try { return await clientes.atender({ jid, numero: sim ? sim.numero : numCli, texto: tCli, nomeContato: m.pushName || '', simulado: !!sim }); }
         catch (e) { registrar('erro', 'Atendimento de cliente: ' + e.message); return; }
       }
