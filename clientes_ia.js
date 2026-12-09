@@ -296,7 +296,7 @@ function sistemaAgente(nomeContato) {
     + 'FERRAMENTAS E VERDADE:\n'
     + '- Antes de dizer se tem ou não um produto, ou de falar qualquer preço, CONSULTE buscar_produtos (se não achar de primeira, tente no máximo mais 1 ou 2 termos diferentes). Nunca diga "tem sim" sem ter consultado.\n'
     + '- Use SOMENTE o que as ferramentas e as informações da loja dizem. Nunca invente produto, preço, estoque, prazo, desconto, frete, entrega, valor de parcela ou condição de pagamento. Não calcule parcelas. Preços exatamente como vieram (são à vista).\n'
-    + '- Foto: se o cliente pedir foto ou quiser ver, use enviar_foto (a foto chega antes da sua mensagem). Diga que é uma foto ilustrativa e que cor/detalhes podem variar um pouco. Se não achar foto, ofereça pedir para uma vendedora. Nunca mande link.\n'
+    + '- Foto: se o cliente pedir foto ou quiser ver, use enviar_foto e, junto com a chamada, escreva uma frase curta e natural avisando que vai procurar a foto (o cliente recebe na hora; a busca leva uns 30 segundos). A foto chega antes da sua mensagem final, que não deve repetir esse aviso. Diga que é uma foto ilustrativa e que cor/detalhes podem variar um pouco. Se não achar foto, ofereça pedir para uma vendedora. Nunca mande link.\n'
     + '- Carnê: só com consultar_carne. Não peça dados pessoais além do CPF quando a ferramenta pedir.\n'
     + '- Não prometa reserva nem desconto. Se não souber, ofereça chamar uma pessoa da loja.\n\n'
     + 'INFORMAÇÕES DA LOJA:\n' + (cfgC().loja || '(não cadastradas — para endereço/horário, ofereça chamar uma pessoa)') + '\n\n'
@@ -372,8 +372,12 @@ async function acharFoto(p, opt) {
   const cfg = deps.grokCfg();
   const nome = nomeBonito(p.descricao) + (p.marca && !semAcento(p.descricao).includes(semAcento(p.marca)) ? ' ' + p.marca : '');
   let t0 = Date.now();
-  const cfgB = Object.assign({}, cfg, { modelo: opt.modelo || deps.lerConfig().grok_modelo_fotos || cfg.modelo });
-  const urls = (await deps.grok.buscarImagens(cfgB, nome + '\n(no cadastro da loja: "' + p.descricao + '")')).slice(0, 6);
+  const consulta = nome + '\n(no cadastro da loja: "' + p.descricao + '")';
+  const cfgB = Object.assign({}, cfg, { modelo: opt.modelo || deps.lerConfig().grok_modelo_fotos || 'grok-4.20-0309-non-reasoning' });
+  let urls;
+  try { urls = await deps.grok.buscarImagens(cfgB, consulta); }
+  catch (e) { if (cfgB.modelo === cfg.modelo) throw e; urls = await deps.grok.buscarImagens(cfg, consulta); }
+  urls = urls.slice(0, 6);
   diag.busca_s = (Date.now() - t0) / 1000; diag.urls = urls;
   t0 = Date.now();
   const imgs = (await Promise.all(urls.map(u => baixarImagem(u).then(img => img && Object.assign(img, { url: u }))))).filter(Boolean).slice(0, 4);
@@ -452,6 +456,8 @@ async function agente(cv, conteudo, ctx) {
     for (let i = 0; i < 7; i++) {
       const m = await deps.grok.chatFerramentas(cfg, { messages: [sys].concat(cv.msgs), tools: FERRAMENTAS });
       if (m.tool_calls.length) {
+        const aviso = String(m.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        if (aviso && ctx.enviar && m.tool_calls.some(c => c.function.name === 'enviar_foto') && valorForaDosDados(aviso, cv) === undefined) await ctx.enviar(aviso);
         cv.msgs.push({ role: 'assistant', content: m.content || '', tool_calls: m.tool_calls.map(c => ({ id: c.id, type: 'function', function: { name: c.function.name, arguments: c.function.arguments || '{}' } })) });
         for (const c of m.tool_calls) {
           let a = {}; try { a = JSON.parse(c.function.arguments || '{}') || {}; } catch (e) {}
@@ -504,6 +510,7 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
   const pelaIA = async conteudo => {
     if (!comIA) return false;
     try {
+      ctx.enviar = t => enviar(prefixo + t);
       const r = await agente(cv, conteudo, ctx);
       deps.registrar('clientes', 'IA (' + (cfgIA.modelo || '') + ') respondeu ' + numero + (r.consultas ? ' — ' + r.consultas + ' consulta(s)' : ''));
       await enviar(prefixo + r.texto);
