@@ -278,6 +278,8 @@ const FERRAMENTAS = [
     parameters: { type: 'object', properties: { busca: { type: 'string' }, preco_min: { type: 'number' }, preco_max: { type: 'number' }, ordem: { type: 'string', enum: ['variado', 'mais_barato', 'mais_caro'], description: 'variado = modelos espalhados pela faixa de preço (padrão)' }, quantidade: { type: 'integer', description: 'quantos modelos listar (padrão 8, máximo 15)' } }, required: ['busca'] } } },
   { type: 'function', function: { name: 'consultar_carne', description: 'Parcelas do carnê do PRÓPRIO cliente (ligado ao telefone desta conversa). Se o CPF ainda não foi confirmado, devolve precisa_cpf: aí peça o CPF do titular (só os números). Nunca peça CPF por outro motivo.',
     parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'enviar_foto', description: 'Procura na internet uma foto do produto, confere se é o produto certo e já envia a foto para o cliente no WhatsApp (foto ilustrativa). Use quando o cliente pedir foto/imagem ou quiser ver o produto. O nome tem de ser EXATAMENTE como veio em buscar_produtos (consulte antes se precisar). Até 3 produtos por vez.',
+    parameters: { type: 'object', properties: { produto: { type: 'string', description: 'nome do produto exatamente como veio em buscar_produtos' } }, required: ['produto'] } } },
   { type: 'function', function: { name: 'chamar_pessoa', description: 'Passa a conversa para uma pessoa da loja (a equipe é avisada e você para de responder neste chat). Use quando o cliente quiser comprar, reservar ou fechar; negociar desconto ou condição; reclamar; falar de entrega, montagem, troca, garantia ou assistência; pedir atendente; ou quando você não tiver como responder.',
     parameters: { type: 'object', properties: { motivo: { type: 'string' } }, required: ['motivo'] } } },
 ];
@@ -294,6 +296,7 @@ function sistemaAgente(nomeContato) {
     + 'FERRAMENTAS E VERDADE:\n'
     + '- Antes de dizer se tem ou não um produto, ou de falar qualquer preço, CONSULTE buscar_produtos (pode consultar várias vezes, com termos diferentes). Nunca diga "tem sim" sem ter consultado.\n'
     + '- Use SOMENTE o que as ferramentas e as informações da loja dizem. Nunca invente produto, preço, estoque, prazo, desconto, frete, entrega, valor de parcela ou condição de pagamento. Não calcule parcelas. Preços exatamente como vieram (são à vista).\n'
+    + '- Foto: se o cliente pedir foto ou quiser ver, use enviar_foto (a foto chega antes da sua mensagem). Diga que é uma foto ilustrativa e que cor/detalhes podem variar um pouco. Se não achar foto, ofereça pedir para uma vendedora. Nunca mande link.\n'
     + '- Carnê: só com consultar_carne. Não peça dados pessoais além do CPF quando a ferramenta pedir.\n'
     + '- Não prometa reserva nem desconto. Se não souber, ofereça chamar uma pessoa da loja.\n\n'
     + 'INFORMAÇÕES DA LOJA:\n' + (cfgC().loja || '(não cadastradas — para endereço/horário, ofereça chamar uma pessoa)') + '\n\n'
@@ -316,6 +319,8 @@ function ferBuscar(a, cv, ctx) {
   const fp = fatosProdutos(busca, l, !!(pmin || pmax));
   const f = Object.assign({}, fp.fatos);
   delete f.opcoes_para_mostrar; delete f.observacao; delete f.filtro_de_preco;
+  cv.vistos = cv.vistos || {};
+  for (const p of escolhidos) cv.vistos[semAcento(nomeBonito(p.descricao))] = p;
   f.modelos = escolhidos.map(p => ({ produto: nomeBonito(p.descricao), marca: p.marca || undefined, preco_a_vista: p.venda }));
   f.obs = 'Preços à vista. A loja parcela no carnê (condições com a vendedora).';
   addValores(cv, fp.valores.concat(escolhidos.map(p => p.venda)));
@@ -336,7 +341,73 @@ function ferCarne(cv, ctx) {
   addValores(cv, fc.valores);
   return fc.fatos;
 }
-function executarFerramenta(nome, a, cv, ctx) {
+// ---------- fotos da internet (com conferência pela própria IA) ----------
+const MIME_OK = /^image\/(jpeg|jpg|png)$/i;
+function fotosIdx() { try { return JSON.parse(fs.readFileSync(path.join(dir(), 'fotos.json'), 'utf8')); } catch (e) { return {}; } }
+function fotosSalvar(idx) { try { fs.writeFileSync(path.join(dir(), 'fotos.json'), JSON.stringify(idx)); } catch (e) {} }
+async function baixarImagem(url) {
+  const hostOk = u => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) && /[a-z]/i.test(x.hostname.split('.').pop()) && !/^(localhost|.*\.local|.*\.internal)$/i.test(x.hostname); } catch (e) { return false; } };
+  if (!hostOk(url)) return null;
+  const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 12000);
+  try {
+    const r = await fetch(url, { signal: ac.signal, redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36', Accept: 'image/jpeg,image/png,image/*;q=0.8' } });
+    if (r.url && !hostOk(r.url)) return null;
+    const mime = String(r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!r.ok || !MIME_OK.test(mime)) return null;
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length < 6000 || buf.length > 5 * 1024 * 1024) return null;
+    return { buf, mime: mime === 'image/jpg' ? 'image/jpeg' : mime };
+  } catch (e) { return null; } finally { clearTimeout(tm); }
+}
+async function acharFoto(p) {
+  const chave = semAcento(p.descricao).replace(/\s+/g, ' ').trim();
+  const idx = fotosIdx(), ja = idx[chave];
+  const arqDe = n => path.join(dir(), 'fotos', n);
+  if (ja && ja.arquivo && fs.existsSync(arqDe(ja.arquivo))) return { buf: fs.readFileSync(arqDe(ja.arquivo)), mime: ja.mime, url: ja.url, cache: true };
+  if (ja && ja.nenhuma && Date.now() - ja.em < 7 * 86400000) return null;
+  const cfg = deps.grokCfg();
+  const nome = nomeBonito(p.descricao) + (p.marca && !semAcento(p.descricao).includes(semAcento(p.marca)) ? ' ' + p.marca : '');
+  const urls = (await deps.grok.buscarImagens(cfg, nome + '\n(no cadastro da loja: "' + p.descricao + '")')).slice(0, 6);
+  let tentadas = 0;
+  for (const url of urls) {
+    const img = await baixarImagem(url);
+    if (!img) continue;
+    if (++tentadas > 3) break;
+    let v = {};
+    try {
+      v = await deps.grok.perguntarJson(cfg, { system: 'Você confere fotos de produtos para uma loja. Responda só JSON.', imagens: [{ buffer: img.buf, mimeType: img.mime }],
+        texto: 'Produto da loja: "' + nome + '" (cadastro: "' + p.descricao + '"' + (p.marca ? ', marca ' + p.marca : '') + ').\nEsta imagem serve como foto ilustrativa DESSE produto para mandar ao cliente? Precisa ser o mesmo tipo de produto e, quando o cadastro tem marca/modelo, a mesma marca/modelo (se a imagem mostrar outra marca/modelo, NÃO serve). Não serve: montagem com vários produtos, banner/propaganda com muito texto, logo, foto de outra coisa, imagem cortada ou ruim.\nResponda {"serve":true/false,"motivo":"curto"}' });
+    } catch (e) { v = {}; }
+    if (v.serve === true) {
+      const nomeArq = crypto.createHash('md5').update(chave).digest('hex').slice(0, 16) + (img.mime === 'image/png' ? '.png' : '.jpg');
+      try { fs.mkdirSync(arqDe(''), { recursive: true }); fs.writeFileSync(arqDe(nomeArq), img.buf); } catch (e) {}
+      idx[chave] = { arquivo: nomeArq, mime: img.mime, url, em: Date.now() }; fotosSalvar(idx);
+      return { buf: img.buf, mime: img.mime, url };
+    }
+  }
+  idx[chave] = { nenhuma: true, em: Date.now() }; fotosSalvar(idx);
+  return null;
+}
+async function ferFoto(a, cv, ctx) {
+  const alvo = semAcento(a.produto || '').trim();
+  const vistos = cv.vistos || {};
+  const p = vistos[alvo] || Object.entries(vistos).filter(([k]) => k.includes(alvo) || alvo.includes(k)).map(([, v]) => v)[0];
+  if (!p) return { erro: 'produto não encontrado nas consultas desta conversa; consulte buscar_produtos e use o nome exatamente como veio' };
+  cv.fotosEnviadas = cv.fotosEnviadas || 0;
+  if (cv.fotosEnviadas >= 8) return { enviada: false, obs: 'Limite de fotos desta conversa; ofereça que uma vendedora mande mais fotos.' };
+  const nome = nomeBonito(p.descricao);
+  let f = null;
+  try { f = await acharFoto(p); } catch (e) { deps.registrar('aviso', 'Clientes IA: busca de foto falhou (' + e.message + ')'); }
+  deps.registrar('clientes', 'Foto de "' + nome + '" para ' + ctx.numero + ': ' + (f ? (f.cache ? 'enviada (guardada)' : 'achada e enviada') : 'não achei foto confiável'));
+  if (!f) return { enviada: false, produto: nome, obs: 'Não achei uma foto confiável deste produto na internet. Diga isso com naturalidade e ofereça que uma vendedora mande a foto (chamar_pessoa se o cliente quiser).' };
+  cv.fotosEnviadas++;
+  const legenda = nome + ' — foto ilustrativa';
+  if (ctx.enviarFn) ctx.enviarFn('[foto enviada: ' + legenda + ' | ' + f.url + ']');
+  else await deps.responderImagem(ctx.jid, f.buf, f.mime, legenda);
+  return { enviada: true, produto: nome, obs: 'A foto já foi enviada ao cliente (ilustrativa, da internet). Não mande link.' };
+}
+async function executarFerramenta(nome, a, cv, ctx) {
+  if (nome === 'enviar_foto') return ferFoto(a, cv, ctx);
   if (nome === 'buscar_produtos') return ferBuscar(a, cv, ctx);
   if (nome === 'consultar_carne') return ferCarne(cv, ctx);
   if (nome === 'chamar_pessoa') { ctx.chamar = String(a.motivo || '') || 'pedido do cliente'; return { ok: true, obs: 'A equipe será avisada agora. Diga ao cliente, em uma frase, que uma pessoa da loja vai continuar o atendimento em instantes. Não faça pergunta.' }; }
@@ -370,7 +441,7 @@ async function agente(cv, conteudo, ctx) {
         cv.msgs.push({ role: 'assistant', content: m.content || '', tool_calls: m.tool_calls.map(c => ({ id: c.id, type: 'function', function: { name: c.function.name, arguments: c.function.arguments || '{}' } })) });
         for (const c of m.tool_calls) {
           let a = {}; try { a = JSON.parse(c.function.arguments || '{}') || {}; } catch (e) {}
-          let r; try { r = executarFerramenta(c.function.name, a, cv, ctx); } catch (e) { r = { erro: e.message }; }
+          let r; try { r = await executarFerramenta(c.function.name, a, cv, ctx); } catch (e) { r = { erro: e.message }; }
           consultas++;
           cv.msgs.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify(r) });
         }
@@ -414,7 +485,7 @@ async function atender({ jid, numero, texto, nomeContato, simulado, enviarFn }) 
   const prefixo = simulado ? '[teste como ' + numero + '] ' : '';
   const cfgIA = deps.grokCfg();
   const comIA = !!(cfgIA && cfgIA.apiKey && deps.grok && deps.grok.chatFerramentas);
-  const ctx = { numero, nomeContato, clientesDoFone };
+  const ctx = { jid, numero, nomeContato, clientesDoFone, enviarFn };
   // a IA conversa; se ela falhar, cai no roteiro antigo (texto pronto) e fica registrado
   const pelaIA = async conteudo => {
     if (!comIA) return false;

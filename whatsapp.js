@@ -199,6 +199,14 @@ function conversaRecente(jid) {
   return (conversa[jid] || []).filter(x => Date.now() - x.t < 2 * 3600000).map(x => ({ hora: new Date(x.t).toISOString().slice(11, 16), quem: x.quem, texto: x.texto }));
 }
 
+async function responderImagem(jid, buffer, mimetype, legenda) {
+  anotar(jid, 'robô', '[foto] ' + (legenda || ''));
+  if (!sock) return;
+  try {
+    const r = await sock.sendMessage(jid, { image: buffer, mimetype: mimetype || 'image/jpeg', caption: MARCA + ' ' + (legenda || '') });
+    if (r && r.key && r.key.id) idsEnviados.add(r.key.id);
+  } catch (e) { registrar('erro', 'Falha ao enviar foto: ' + e.message); throw e; }
+}
 async function responder(jid, texto, quoted) {
   anotar(jid, 'robô', texto);
   if (!sock) return;
@@ -1554,7 +1562,7 @@ async function avisarEquipe(txt, numero) {
 }
 function init(d) {
   deps = d || {};
-  try { clientes.init({ dataDir: db.getDataDir ? db.getDataDir() : path.join(__dirname, 'data'), lerConfig, grokCfg, grok, responder: (jid, t) => responder(jid, t), avisarEquipe, registrar }); } catch (e) { registrar('erro', 'Atendimento de clientes: ' + e.message); }
+  try { clientes.init({ dataDir: db.getDataDir ? db.getDataDir() : path.join(__dirname, 'data'), lerConfig, grokCfg, grok, responder: (jid, t) => responder(jid, t), responderImagem, avisarEquipe, registrar }); } catch (e) { registrar('erro', 'Atendimento de clientes: ' + e.message); }
   const cfg = lerConfig();
   if (cfg.ativo && fs.existsSync(path.join(authDir, 'creds.json'))) setTimeout(() => conectar().catch(e => registrar('erro', e.message)), 3000);
 }

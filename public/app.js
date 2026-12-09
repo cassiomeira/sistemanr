@@ -4753,7 +4753,7 @@ async function cliSimular(){
   if(num.length<10||!txt){toast('Informe telefone com DDD e a mensagem','error');return;}
   const out=document.getElementById('cli-sim-out');out.textContent='...';
   const r=await api('POST','/api/clientes-ia/simular',{numero:num,texto:txt});
-  out.innerHTML=r.error?'<span style="color:var(--red)">'+iaEsc(r.error)+'</span>':(r.respostas||[]).map(x=>'<div style="padding:8px;margin:6px 0;border-radius:8px;background:var(--surface2)">🤖 '+iaMd(x)+'</div>').join('')+(r.autor?'<div style="font-size:12px;color:var(--text2)">Escrito por: '+iaEsc(r.autor)+'</div>':'')||'(sem resposta — conversa pausada para atendimento humano)';
+  out.innerHTML=r.error?'<span style="color:var(--red)">'+iaEsc(r.error)+'</span>':(r.respostas||[]).map(x=>{const f=/^\[foto enviada: (.*) \| (https?:\/\/\S+)\]$/.exec(x);return '<div style="padding:8px;margin:6px 0;border-radius:8px;background:var(--surface2)">🤖 '+(f?'<img src="'+iaEsc(f[2])+'" referrerpolicy="no-referrer" style="max-width:240px;max-height:240px;border-radius:6px;display:block"><small>'+iaEsc(f[1])+'</small>':iaMd(x))+'</div>';}).join('')+(r.autor?'<div style="font-size:12px;color:var(--text2)">Escrito por: '+iaEsc(r.autor)+'</div>':'')||'(sem resposta — conversa pausada para atendimento humano)';
   document.getElementById('cli-sim-txt').value='';
 }
 (function(){const n=document.getElementById('nav-configuracoes');if(n)n.addEventListener('click',()=>setTimeout(()=>{const p=document.getElementById('painelClientesIA');if(p&&p.offsetParent!==null)cliCarregar();},300));

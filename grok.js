@@ -177,4 +177,18 @@ async function chatFerramentas(cfg, { messages, tools, temperatura }) {
   return { content: m.content || '', tool_calls: (m.tool_calls || []).filter(c => c && c.function && c.function.name) };
 }
 
-module.exports = { perguntarJson, transcreverAudio, perguntarPdfJson, chatFerramentas, testar, MODELO_PADRAO, NV_MODELO };
+// Busca de imagens na internet pela própria xAI (web_search com enable_image_search): devolve URLs de imagens
+async function buscarImagens(cfg, consulta) {
+  if (!cfg || !cfg.apiKey) throw new Error('Chave da API do Grok não configurada');
+  const data = await post(cfg.apiKey, '/responses', {
+    model: cfg.modelo || MODELO_PADRAO,
+    input: [{ role: 'user', content: 'Procure FOTOS do produto abaixo, vendido no Brasil (loja virtual, fabricante, Mercado Livre, Magalu, Casas Bahia etc.). Quero foto do PRÓPRIO produto (mesma marca e modelo; se não houver modelo, a foto que melhor representa esse tipo de produto), de preferência foto de catálogo com fundo limpo. Mostre até 5 imagens em Markdown ![descrição](url_da_imagem), sem mais nada.\n\nProduto: ' + consulta }],
+    tools: [{ type: 'web_search', enable_image_search: true }],
+    include: ['no_inline_citations'],
+  });
+  const txt = (data.output || []).filter(o => o.type === 'message').flatMap(o => o.content || []).map(c => c.text || '').join('\n') || data.output_text || '';
+  const urls = [...txt.matchAll(/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/g)].map(m => m[1]);
+  return [...new Set(urls)];
+}
+
+module.exports = { perguntarJson, transcreverAudio, perguntarPdfJson, chatFerramentas, buscarImagens, testar, MODELO_PADRAO, NV_MODELO };
