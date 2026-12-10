@@ -229,6 +229,57 @@ async function responder(jid, texto, quoted) {
   } catch (e) { registrar('erro', 'Falha ao responder: ' + e.message); }
 }
 
+// Respostas do robô financeiro escritas pela IA (Cassio, 10/12/2026): o código monta os fatos e decide o que fazer;
+// a IA só reescreve o texto em linguagem natural. Conferência: os números (valores, datas) e as palavras de situação
+// (paga, pendente, dentro, fora...) têm de bater com o original — senão vai o texto original.
+// Lista de opções numeradas, dica em itálico e "(ou ...)" ficam literais (a resposta "1", "2" depende delas).
+// Desligar: respostas_ia=false na config do WhatsApp; modelo: grok_modelo_respostas.
+const numerosDe = t => new Set((String(t).match(/\d+(?:[.,]\d+)*/g) || []).map(n => n.replace(/^0+(?=\d)/, '')));
+const semAcento = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const PALAVRAS_FATO = ['pendente', 'paga', 'pago', 'dentro', 'fora', 'nao recorrente', 'recorrente', 'desfeito', 'nada foi alterado', 'nao lancei', 'cancelado', 'trava', 'debito', 'credito', 'entrada', 'saida'];
+function conferirReescrita(orig, novo) {
+  if (!novo || novo.length > orig.length * 1.6 + 120) return 'tamanho';
+  const a = numerosDe(orig), b = numerosDe(novo);
+  for (const n of a) if (!b.has(n)) return 'faltou ' + n;
+  for (const n of b) if (!a.has(n)) return 'inventou ' + n;
+  const o = semAcento(orig), n = semAcento(novo);
+  for (const p of PALAVRAS_FATO) {
+    const re = new RegExp('\\b' + p + '\\b');
+    if (re.test(o) !== re.test(n)) return 'situação "' + p + '"';
+  }
+  return '';
+}
+async function humanizar(jid, texto) {
+  const cfg = lerConfig();
+  if (cfg.respostas_ia === false || !cfg.grok_api_key) return texto;
+  const linhas = String(texto).split('\n');
+  let corte = linhas.findIndex((l, i) => i > 0 && /^\s*(\d+[.)]\s|_|\(ou\b)/.test(l));
+  if (corte === -1) corte = linhas.length;
+  while (corte > 0 && !linhas[corte - 1].trim()) corte--;
+  const cabeca = linhas.slice(0, corte).join('\n').trim(), cauda = linhas.slice(corte).join('\n').replace(/^\n+/, '');
+  if (cabeca.length < 25) return texto;
+  const conv = conversaRecente(jid).slice(-4).map(x => x.quem + ': ' + x.texto).join('\n');
+  try {
+    const r = await Promise.race([
+      grok.perguntarJson({ apiKey: cfg.grok_api_key, modelo: cfg.grok_modelo_respostas || 'grok-4.20-0309-non-reasoning', esperaRetentativa: 500 }, {
+        system: 'Você reescreve as mensagens do robô financeiro de uma empresa no WhatsApp para soarem como uma pessoa do escritório: português do Brasil do dia a dia, curto, direto, simpático, sem cara de robô e sem enfeite.\n'
+          + 'Regras: mantenha TODOS os fatos (empresa, descrição, fornecedor, categoria, valores, datas, Dentro/Fora, recorrente ou não, paga ou pendente, parcelas, avisos e o que foi ou não foi feito). '
+          + 'Copie números, valores e datas EXATAMENTE como estão, no mesmo formato. Não invente nada, não acrescente número, não prometa nada. '
+          + 'Mantenha as palavras de situação (paga, pendente, dentro, fora, recorrente, não recorrente, débito, crédito, entrada, saída, desfeito, nada foi alterado). '
+          + 'Pode usar *negrito* do WhatsApp na empresa e no valor; com várias contas/parcelas use linhas curtas. Pode manter um emoji no início. Sem saudação e sem perguntas além das que o original já faz.\n'
+          + 'Responda só com JSON: {"texto": "..."}',
+        texto: (conv ? 'Conversa recente (só para o tom):\n' + conv + '\n\n' : '') + 'Mensagem original:\n' + cabeca,
+      }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('tempo esgotado')), 9000)),
+    ]);
+    const novo = String((r && r.texto) || '').replace(/^\s*🤖\s*/, '').trim();
+    const ruim = conferirReescrita(cabeca, novo);
+    if (ruim) { registrar('aviso', 'Resposta da IA descartada (' + ruim + ') — enviei o texto padrão'); return texto; }
+    return novo + (cauda ? '\n' + cauda : '');
+  } catch (e) { return texto; }
+}
+async function falar(jid, texto, quoted) { return responder(jid, await humanizar(jid, texto), quoted); }
+
 async function extrairPdfTexto(buffer) {
   try {
     const { PDFParse } = require('pdf-parse');
@@ -313,7 +364,7 @@ function resumoConta(c) {
     + '\n   ' + (c.categoria || 'Outros') + ' · ' + txtDF(c.tipo_nota) + ' · ' + (c.recorrente ? 'recorrente' : 'não recorrente')
     + ' · ' + (estaPaga(c) ? 'paga (' + c.pago_por + ')' : 'pendente') + (c.a_chegar ? ' · 🚚 produto a chegar' : '');
 }
-const DICA = '\n\n_Para corrigir, responda (pode juntar na mesma mensagem, ex.: "rec d" ou "valor 350 f"): D, F, rec, não rec, cat <categoria>, venc 10/12, valor 450, forn <nome>, desc <texto>, empresa <nome>, a chegar, chegou ou desfazer._';
+const DICA = '\n\n_Se algo estiver errado, é só me dizer do seu jeito (ex.: "é da TMT", "é fora", "vence dia 15", "o valor é 350", "apaga esse"). Atalhos: D, F, rec, cat, venc, valor, desfazer._';
 
 // ---------- comprovantes repetidos (hash do arquivo) ----------
 const hashesPath = path.join(dataDir, 'whatsapp', 'hashes.json');
@@ -543,7 +594,7 @@ async function aplicarComandoLanc({ jid, m, quem, cmd, u }) {
     if (ultimos[jid] === u) delete ultimos[jid];
     u.desfeito = true; salvarCitaveis();
     registrar('desfazer', 'Lançamento em ' + u.lanc.map(l => NOME_TAB[l.tabela]).join(' + '), { quem, empresa: slug });
-    await responder(jid, '↩️ Desfeito: apaguei o lançamento em ' + u.lanc.map(l => NOME_TAB[l.tabela]).join(' e ') + '.', m);
+    await falar(jid, '↩️ Desfeito: apaguei o lançamento em ' + u.lanc.map(l => NOME_TAB[l.tabela]).join(' e ') + '.', m);
     return;
   }
   const mov = {}, dono = {}, ignorados = [];
@@ -555,7 +606,7 @@ async function aplicarComandoLanc({ jid, m, quem, cmd, u }) {
       if (iso) { mov.data = iso; dono.data = iso; }
     } else ignorados.push(it.campo);
   }
-  if (!Object.keys(mov).length) { await responder(jid, 'Em lançamento de Movimentação/Conta do Celso dá para corrigir: valor 9500, desc <texto>, venc 20/11 (data) ou desfazer.', m); return; }
+  if (!Object.keys(mov).length) { await falar(jid, 'Em lançamento de Movimentação/Conta do Celso dá para corrigir: valor 9500, desc <texto>, venc 20/11 (data) ou desfazer.', m); return; }
   for (const l of u.lanc) {
     if (l.tabela === 'movimentacao') {
       const r = (db.getMovimentacao(slug) || []).find(x => x.id === l.id) || {};
@@ -576,29 +627,29 @@ async function aplicarComandoLanc({ jid, m, quem, cmd, u }) {
   }
   u.quando = Date.now();
   registrar('corrigir', 'Lançamento ' + Object.keys(mov).join(', '), { quem, empresa: slug });
-  await responder(jid, '✏️ Corrigido:\n' + u.lanc.map(l => linhaLanc(slug, l)).filter(Boolean).join('\n'), m);
+  await falar(jid, '✏️ Corrigido:\n' + u.lanc.map(l => linhaLanc(slug, l)).filter(Boolean).join('\n'), m);
 }
 
 async function aplicarComando({ jid, m, quem, cmd, u }) {
   u = u || ultimos[jid];
   const citado = ultimos[jid] !== u;
-  if (u.desfeito) { await responder(jid, 'Esse lançamento já foi desfeito.', m); return; }
-  if (cmd.desfazer && citado && u.tipo !== 'criar' && Date.now() - u.quando > 3 * 3600000) { await responder(jid, 'Esse ajuste é antigo — para voltar como estava, mude pelo sistema (desfazer aqui poderia apagar alterações feitas depois). Nada foi alterado.', m); return; }
+  if (u.desfeito) { await falar(jid, 'Esse lançamento já foi desfeito.', m); return; }
+  if (cmd.desfazer && citado && u.tipo !== 'criar' && Date.now() - u.quando > 3 * 3600000) { await falar(jid, 'Esse ajuste é antigo — para voltar como estava, mude pelo sistema (desfazer aqui poderia apagar alterações feitas depois). Nada foi alterado.', m); return; }
   paraLigar[jid] = cmd.desfazer ? null : u; // a resposta da correção também fica ligada ao lançamento
   if (u.tipo === 'lanc') return aplicarComandoLanc({ jid, m, quem, cmd, u });
   if (u.tipo === 'acerto_comp') {
-    if (!cmd.desfazer) { await responder(jid, 'O último foi só o anexo do comprovante num lançamento do Acerto — não tem o que corrigir aí. Para tirar o anexo, responda "desfazer".', m); return; }
+    if (!cmd.desfazer) { await falar(jid, 'O último foi só o anexo do comprovante num lançamento do Acerto — não tem o que corrigir aí. Para tirar o anexo, responda "desfazer".', m); return; }
     const a = db.getAcertoById(u.slug, u.ids[0]);
     if (a && a.comprovante) { const abs = comprovantePath(a.comprovante); if (abs) { try { fs.unlinkSync(abs); } catch (e) {} } db.setAcertoComprovante(u.slug, a.id, ''); }
     if (ultimos[jid] === u) delete ultimos[jid];
     u.desfeito = true; salvarCitaveis();
     registrar('desfazer', 'Anexo do comprovante no Acerto' + (a ? ': ' + a.descricao : ''), { quem, empresa: u.slug });
-    await responder(jid, '↩️ Desfeito: tirei o comprovante do lançamento do Acerto' + (a ? ' "' + a.descricao + '"' : '') + '.', m);
+    await falar(jid, '↩️ Desfeito: tirei o comprovante do lançamento do Acerto' + (a ? ' "' + a.descricao + '"' : '') + '.', m);
     return;
   }
   let { slug, ids } = u;
   let contas = ids.map(id => db.getContaPagarById(slug, id)).filter(Boolean);
-  if (!contas.length) { if (ultimos[jid] === u) delete ultimos[jid]; u.desfeito = true; salvarCitaveis(); await responder(jid, 'Não achei mais ' + (citado ? 'esse' : 'o último') + ' lançamento (pode ter sido apagado no sistema).', m); return; }
+  if (!contas.length) { if (ultimos[jid] === u) delete ultimos[jid]; u.desfeito = true; salvarCitaveis(); await falar(jid, 'Não achei mais ' + (citado ? 'esse' : 'o último') + ' lançamento (pode ter sido apagado no sistema).', m); return; }
   const autor = 'WhatsApp (' + quem + ')';
 
   // Trocar a empresa do último lançamento ("empresa tmt"): move a(s) conta(s) para a outra empresa
@@ -609,10 +660,10 @@ async function aplicarComando({ jid, m, quem, cmd, u }) {
     const alvo = norm(itEmp.slug || itEmp.valor);
     const ach = itEmp.slug ? { slug: itEmp.slug } : identificarEmpresa(itEmp.valor, lerConfig());
     const destino = (ach && ach.slug) || ((empresas.find(e => norm(e.slug) === alvo || norm(e.nome) === alvo) || {}).slug) || '';
-    if (!destino || !empresas.some(e => e.slug === destino)) { await responder(jid, 'Não achei a empresa "' + itEmp.valor + '". Empresas: ' + empresas.map(e => e.nome).join(', ') + '\nNada foi alterado.', m); return; }
+    if (!destino || !empresas.some(e => e.slug === destino)) { await falar(jid, 'Não achei a empresa "' + itEmp.valor + '". Empresas: ' + empresas.map(e => e.nome).join(', ') + '\nNada foi alterado.', m); return; }
     const nomeDest = (empresas.find(e => e.slug === destino) || {}).nome || destino;
     if (destino !== slug) {
-      if (u.tipo !== 'criar') { await responder(jid, 'Só consigo trocar a empresa de um lançamento que acabei de criar. Essa conta já existia — mude pelo sistema. Nada foi alterado.', m); return; }
+      if (u.tipo !== 'criar') { await falar(jid, 'Só consigo trocar a empresa de um lançamento que acabei de criar. Essa conta já existia — mude pelo sistema. Nada foi alterado.', m); return; }
       moverParaEmpresa(u, contas, destino, autor);
       registrar('corrigir', 'empresa ' + slug + ' → ' + destino + ' em ' + contas.length + ' conta(s)', { quem, empresa: destino });
       slug = destino; ids = u.ids;
@@ -641,7 +692,7 @@ async function aplicarComando({ jid, m, quem, cmd, u }) {
     if (ultimos[jid] === u) delete ultimos[jid];
     u.desfeito = true; salvarCitaveis();
     registrar('desfazer', nomes.join('; '), { quem, empresa: slug });
-    await responder(jid, '↩️ Desfeito: ' + (u.tipo === 'criar' ? 'apaguei ' : 'voltei como estava ') + nomes.join('; ') + '.', m);
+    await falar(jid, '↩️ Desfeito: ' + (u.tipo === 'criar' ? 'apaguei ' : 'voltei como estava ') + nomes.join('; ') + '.', m);
     return;
   }
 
@@ -651,25 +702,25 @@ async function aplicarComando({ jid, m, quem, cmd, u }) {
       const cats = db.getConfig(slug).categoriasLoja || [];
       const alvo = norm(it.valor);
       const cat = cats.find(c => norm(c) === alvo) || cats.find(c => norm(c).startsWith(alvo)) || cats.find(c => norm(c).includes(alvo));
-      if (!cat) { await responder(jid, 'Não achei a categoria "' + it.valor + '". Categorias desta empresa: ' + cats.join(', ') + '\nNada foi alterado.', m); return; }
+      if (!cat) { await falar(jid, 'Não achei a categoria "' + it.valor + '". Categorias desta empresa: ' + cats.join(', ') + '\nNada foi alterado.', m); return; }
       campos.categoria = cat;
     } else if (it.campo === 'vencimento') {
-      if (contas.length > 1) { await responder(jid, 'O último lançamento tem ' + contas.length + ' parcelas; ajuste os vencimentos pelo sistema. Nada foi alterado.', m); return; }
+      if (contas.length > 1) { await falar(jid, 'O último lançamento tem ' + contas.length + ' parcelas; ajuste os vencimentos pelo sistema. Nada foi alterado.', m); return; }
       const mesAtual = contas[0].vencimento ? contas[0].vencimento.substring(5, 7) : hojeISO().substring(5, 7);
       const iso = it.iso || dataDoTexto(it.dia, it.mes || mesAtual, it.ano);
-      if (!iso) { await responder(jid, 'Data inválida. Ex.: venc 10/12. Nada foi alterado.', m); return; }
+      if (!iso) { await falar(jid, 'Data inválida. Ex.: venc 10/12. Nada foi alterado.', m); return; }
       campos.vencimento = iso;
     } else if (it.campo === 'valor') {
-      if (!it.valor) { await responder(jid, 'Valor inválido. Ex.: valor 450,00. Nada foi alterado.', m); return; }
+      if (!it.valor) { await falar(jid, 'Valor inválido. Ex.: valor 450,00. Nada foi alterado.', m); return; }
       campos.valor = it.valor;
     } else if (it.campo !== 'empresa') campos[it.campo] = it.valor;
   }
   if (movida && !Object.keys(campos).length) {
     u.quando = Date.now();
-    await responder(jid, '🔀 Passei para a empresa *' + movida + '*:\n' + (contas.length > 3 ? resumoConta(contas[0]) + '\n(e mais ' + (contas.length - 1) + ' parcela(s))' : contas.map(resumoConta).join('\n')), m);
+    await falar(jid, '🔀 Passei para a empresa *' + movida + '*:\n' + (contas.length > 3 ? resumoConta(contas[0]) + '\n(e mais ' + (contas.length - 1) + ' parcela(s))' : contas.map(resumoConta).join('\n')), m);
     return;
   }
-  if (!Object.keys(campos).length) { await responder(jid, 'Não entendi o que corrigir. Ex.: D, F, rec, cat energia, venc 10/12, valor 450, empresa TMT.', m); return; }
+  if (!Object.keys(campos).length) { await falar(jid, 'Não entendi o que corrigir. Ex.: D, F, rec, cat energia, venc 10/12, valor 450, empresa TMT.', m); return; }
 
   for (const c of contas) {
     deps.atualizarConta(slug, c.id, campos, autor);
@@ -678,7 +729,7 @@ async function aplicarComando({ jid, m, quem, cmd, u }) {
   u.quando = Date.now();
   const atual = ids.map(id => db.getContaPagarById(slug, id)).filter(Boolean);
   registrar('corrigir', Object.keys(campos).map(k => k + '=' + campos[k]).join(', ') + ' em ' + atual.length + ' conta(s)', { quem, empresa: slug });
-  await responder(jid, '✏️ Corrigido' + (movida ? ' (empresa *' + movida + '*)' : '') + ':\n' + (atual.length > 3 ? resumoConta(atual[0]) + '\n(e mais ' + (atual.length - 1) + ' parcela(s) com a mesma alteração)' : atual.map(resumoConta).join('\n')), m);
+  await falar(jid, '✏️ Corrigido' + (movida ? ' (empresa *' + movida + '*)' : '') + ':\n' + (atual.length > 3 ? resumoConta(atual[0]) + '\n(e mais ' + (atual.length - 1) + ' parcela(s) com a mesma alteração)' : atual.map(resumoConta).join('\n')), m);
 }
 
 // ---------- fluxo principal ----------
@@ -798,7 +849,7 @@ async function tratarMensagem(m) {
     try { buffer = await baileys.downloadMediaMessage({ key: m.key, message: msg }, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }); }
     catch (e) { await responder(jid, 'Não consegui baixar o áudio: ' + e.message, m); return; }
     const t = await transcreverAudio(buffer, (audio.mimetype || 'audio/ogg').split(';')[0].toLowerCase());
-    if (t.error || !t.texto) { await responder(jid, 'Não consegui entender o áudio' + (t.error ? ': ' + t.error : '') + '. Pode mandar por escrito?', m); return; }
+    if (t.error || !t.texto) { await falar(jid, 'Não consegui entender o áudio' + (t.error ? ': ' + t.error : '') + '. Pode mandar por escrito?', m); return; }
     texto = t.texto;
     await responder(jid, '🎤 Entendi: "' + texto + '"', m);
   }
@@ -824,7 +875,7 @@ async function tratarMensagem(m) {
   // Resposta a uma pergunta pendente ("1", "2", "cancelar")
   const pend = pendentes[jid];
   if (pend && !media) {
-    if (/^(cancela|cancelar|não|nao|esquece)/i.test(texto)) { delete pendentes[jid]; await responder(jid, 'Ok, cancelado.', m); return; }
+    if (/^(cancela|cancelar|não|nao|esquece)/i.test(texto)) { delete pendentes[jid]; await falar(jid, 'Ok, cancelado.', m); return; }
     if (pend.tipo === 'trava' && /^\s*(sim|s|pode|confirmo|confirma|lan[cç]a(r)?( mesmo assim)?)\s*[.!]*\s*$/i.test(texto)) texto = '1';
     if (pend.tipo === 'pedido_cond' && (/\d/.test(texto) || /vista/i.test(texto))) {
       delete pendentes[jid];
@@ -846,7 +897,7 @@ async function tratarMensagem(m) {
       if (pend.tipo === 'empresa') return analisarEExecutar({ jid, m, texto: pend.texto, media: pend.media, quem, empresaFixa: escolha.slug, cfg, padraoGrupo });
       if (pend.tipo === 'conta') return executar({ jid, m, quem, slug: pend.slug, media: pend.media, padraoGrupo, analise: Object.assign({}, pend.analise, { acao: pend.analise.acao === 'boleto' ? 'boleto' : 'quitar', conta_id: escolha.id, confianca: 1 }) });
       if (pend.tipo === 'confirmar') {
-        if (escolha.modo === 'cancelar') { await responder(jid, 'Ok, cancelado. Nada foi alterado.', m); return; }
+        if (escolha.modo === 'cancelar') { await falar(jid, 'Ok, cancelado. Nada foi alterado.', m); return; }
         return executar({ jid, m, quem, slug: pend.slug, media: pend.media, padraoGrupo, analise: Object.assign({}, pend.analise, { forcar: escolha.modo }) });
       }
       if (pend.tipo === 'lanc_tipo') {
@@ -857,18 +908,18 @@ async function tratarMensagem(m) {
         return executar({ jid, m, quem, slug: pend.slug, media: pend.media, padraoGrupo, analise: Object.assign({}, pend.analise, escolha.novo ? { conta_id: null, forcarNovo: true } : { conta_id: escolha.id }) });
       }
       if (pend.tipo === 'acerto_comp') {
-        if (escolha.cancelar) { await responder(jid, 'Ok, cancelado. Nada foi alterado.', m); return; }
+        if (escolha.cancelar) { await falar(jid, 'Ok, cancelado. Nada foi alterado.', m); return; }
         if (escolha.adiantar) return executar({ jid, m, quem, slug: pend.slug, media: pend.media, padraoGrupo, analise: Object.assign({}, pend.analise, { adiantado: true }) });
         if (escolha.novo) return executar({ jid, m, quem, slug: pend.slug, media: pend.media, padraoGrupo, analise: Object.assign({}, pend.analise, { ignorarAcerto: true }) });
         return anexarNoAcerto({ jid, m, quem, slug: pend.slug, media: pend.media, acertoId: escolha.id });
       }
       if (pend.tipo === 'trava') {
-        if (escolha.modo === 'cancelar') { await responder(jid, 'Ok, não lancei.', m); return; }
+        if (escolha.modo === 'cancelar') { await falar(jid, 'Ok, não lancei.', m); return; }
         registrar('aviso', 'Trava confirmada por ' + quem, { quem, empresa: pend.slug });
         return executar({ jid, m, quem, slug: pend.slug, media: pend.media, padraoGrupo, analise: Object.assign({}, pend.analise, { ignorarTrava: true, ignorarDup: true }) });
       }
       if (pend.tipo === 'duplicado') {
-        if (escolha.modo === 'cancelar') { await responder(jid, 'Ok, não lancei de novo.', m); return; }
+        if (escolha.modo === 'cancelar') { await falar(jid, 'Ok, não lancei de novo.', m); return; }
         if (escolha.modo === 'anexar') return executar({ jid, m, quem, slug: pend.slug, media: pend.media, padraoGrupo, analise: Object.assign({}, pend.analise, { acao: 'quitar', conta_id: escolha.id, confianca: 1, adiantado: true, valor: null }) });
         return executar({ jid, m, quem, slug: pend.slug, media: pend.media, padraoGrupo, analise: Object.assign({}, pend.analise, { ignorarDup: true }) });
       }
@@ -883,7 +934,7 @@ async function tratarMensagem(m) {
       return analisarEExecutar({ jid, m, texto: (pend.texto ? pend.texto + '\n' : '') + texto, media: pend.media, quem, empresaFixa: pend.slug || empresaFixa, cfg, padraoGrupo,
         extra: 'O usuário respondeu com texto livre à última pergunta do robô (veja a conversa recente). ' + (pend.media ? 'O anexo é o mesmo daquela pergunta. ' : '') + (leitura ? 'Leitura anterior do anexo: ' + JSON.stringify(leitura) + '. ' : '') + 'Siga o que o usuário disse (ex.: se disse que é o comprovante de uma conta já lançada, use "quitar" com o conta_id dela — mesmo que já esteja paga; o sistema só anexa).' });
     }
-    else { await responder(jid, 'Responda com o número de uma das opções (1 a ' + pend.opcoes.length + '), "cancelar" ou explique com suas palavras.', m); return; }
+    else { await falar(jid, 'Responda com o número de uma das opções (1 a ' + pend.opcoes.length + '), "cancelar" ou explique com suas palavras.', m); return; }
   }
 
   // Correção rápida do último lançamento (D, F, rec, cat ..., venc ..., valor ..., desfazer)
@@ -986,7 +1037,7 @@ async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg,
       if (!anexoTexto || anexoTexto.length < 25) {
         // PDF escaneado (só imagem): o Grok lê o PDF pela API de arquivos
         const t = await transcreverPdf(media.buffer, media.nome);
-        if (t.error) { await responder(jid, 'O PDF veio sem texto (escaneado) e não consegui ler com a IA: ' + t.error + '\nManda uma foto/print do comprovante.', m); return; }
+        if (t.error) { await falar(jid, 'O PDF veio sem texto (escaneado) e não consegui ler com a IA: ' + t.error + '\nManda uma foto/print do comprovante.', m); return; }
         anexoTexto = '(transcrito por OCR da IA — confira o valor)\n' + t.texto;
       } else {
         try { const b = boletoLib.parseBoletoPdf(anexoTexto); if (b.linha) boletoPdf = b; } catch (e) {}
@@ -1000,7 +1051,7 @@ async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg,
         if (varios.length >= 2) {
           const n = varios.length;
           registrar('analise', 'PDF com ' + n + ' boletos — analisando um por um', { quem, texto });
-          await responder(jid, '📄 Esse PDF tem *' + n + ' boletos*. Vou analisar um por um:\n' + varios.map((b, i) => (i + 1) + '. ' + fmtV(b.valor) + (b.vencimento ? ' — venc. ' + fmtD(b.vencimento) : '') + (b.beneficiario ? ' — ' + String(b.beneficiario).slice(0, 40) : '')).join('\n'), m);
+          await falar(jid, '📄 Esse PDF tem *' + n + ' boletos*. Vou analisar um por um:\n' + varios.map((b, i) => (i + 1) + '. ' + fmtV(b.valor) + (b.vencimento ? ' — venc. ' + fmtD(b.vencimento) : '') + (b.beneficiario ? ' — ' + String(b.beneficiario).slice(0, 40) : '')).join('\n'), m);
           const partes = varios.map((b, i) => ({ jid, m, texto, quem, empresaFixa, cfg, padraoGrupo, extra, historico,
             media: Object.assign({}, media, { parteChave: b.linha, parte: { i: i + 1, n, texto: b.trecho || '', boleto: { linha: b.linha, valor: b.valor, vencimento: b.vencimento, beneficiario: b.beneficiario, cnpj: b.cnpj } } }) }));
           partesFila[jid] = partes.concat(partesFila[jid] || []);
@@ -1104,7 +1155,7 @@ async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg,
     const opcoes = empresas.map(e => ({ slug: e.slug, nome: e.nome }));
     pendentes[jid] = { tipo: 'empresa', opcoes, texto, media, quando: Date.now() };
     if (sugestaoIA) registrar('empresa', 'Empresa não informada — perguntei (a IA sugeria ' + sugestaoIA + ')', { quem });
-    await responder(jid, (analise.mensagem && analise.acao !== 'perguntar' ? analise.mensagem + '\n\n' : '') + 'De qual empresa é esse lançamento? Responda com o número ou o nome:\n' + opcoes.map((o, i) => (i + 1) + '. ' + o.nome).join('\n'), m);
+    await falar(jid, (analise.mensagem && analise.acao !== 'perguntar' ? analise.mensagem + '\n\n' : '') + 'De qual empresa é esse lançamento? Responda com o número ou o nome:\n' + opcoes.map((o, i) => (i + 1) + '. ' + o.nome).join('\n'), m);
     return;
   }
   if (analise.acao === 'perguntar' || (analise.acao === 'quitar' && (!analise.conta_id || (analise.confianca || 0) < 0.6))) {
@@ -1112,7 +1163,7 @@ async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg,
     const opcoes = ids.map(id => db.getContaPagarById(slug, id)).filter(Boolean);
     if (opcoes.length) {
       pendentes[jid] = { tipo: 'conta', opcoes, slug, media, analise, quando: Date.now() };
-      await responder(jid, (analise.mensagem ? analise.mensagem + '\n' : '') + 'Qual conta é esta? Responda com o número:\n' + opcoes.map((c, i) => (i + 1) + '. ' + fmtD(c.vencimento) + ' — ' + c.descricao + ' — ' + fmtV(c.valor)).join('\n') + '\n(ou "cancelar")', m);
+      await falar(jid, (analise.mensagem ? analise.mensagem + '\n' : '') + 'Qual conta é esta? Responda com o número:\n' + opcoes.map((c, i) => (i + 1) + '. ' + fmtD(c.vencimento) + ' — ' + c.descricao + ' — ' + fmtV(c.valor)).join('\n') + '\n(ou "cancelar")', m);
       return;
     }
     if (analise.acao === 'perguntar') { await responder(jid, analise.mensagem || 'Não entendi. Pode detalhar (empresa, descrição e valor)?', m); return; }
@@ -1165,7 +1216,7 @@ async function avisarDuplicado({ jid, m, slug, media, analise, texto, conta }) {
   const podeAnexar = conta && media && !analise.ehBoleto && analise.tipo_documento !== 'nota' && !conta.comprovante;
   const opcoes = (podeAnexar ? [{ modo: 'anexar', id: conta.id }] : []).concat([{ modo: 'seguir' }, { modo: 'cancelar' }]);
   pendentes[jid] = { tipo: 'duplicado', opcoes, slug, media, analise, quando: Date.now() };
-  await responder(jid, '⚠️ ' + texto + '\n' + opcoes.map((o, i) => (i + 1) + '. ' + (o.modo === 'anexar' ? (estaPaga(conta) ? 'É o comprovante dela — só anexar' : 'É o pagamento dela — quitar e anexar') : o.modo === 'seguir' ? 'Lançar mesmo assim (é outra despesa)' : 'Cancelar')).join('\n') + '\n(ou explique com suas palavras)', m);
+  await falar(jid, '⚠️ ' + texto + '\n' + opcoes.map((o, i) => (i + 1) + '. ' + (o.modo === 'anexar' ? (estaPaga(conta) ? 'É o comprovante dela — só anexar' : 'É o pagamento dela — quitar e anexar') : o.modo === 'seguir' ? 'Lançar mesmo assim (é outra despesa)' : 'Cancelar')).join('\n') + '\n(ou explique com suas palavras)', m);
 }
 
 async function executar({ jid, m, quem, slug, media, analise, padraoGrupo }) {
@@ -1189,12 +1240,12 @@ async function executar({ jid, m, quem, slug, media, analise, padraoGrupo }) {
 
   if (analise.acao === 'quitar') {
     const conta = db.getContaPagarById(slug, analise.conta_id);
-    if (!conta) { await responder(jid, 'Não achei essa conta no sistema. Pode detalhar?', m); return; }
+    if (!conta) { await falar(jid, 'Não achei essa conta no sistema. Pode detalhar?', m); return; }
     const jaPaga = estaPaga(conta);
     const diverge = analise.valor && Math.abs(analise.valor - conta.valor) > Math.max(0.05, conta.valor * 0.03);
     if (diverge && !analise.forcar) {
       pendentes[jid] = { tipo: 'confirmar', opcoes: [{ modo: 'manter' }, { modo: 'corrigir' }, { modo: 'cancelar' }], slug, media, analise, quando: Date.now() };
-      await responder(jid, '⚠️ O comprovante é de ' + fmtV(analise.valor) + ', mas a conta "' + conta.descricao + '" está lançada com ' + fmtV(conta.valor) + ' (venc. ' + fmtD(conta.vencimento) + ').\n1. Quitar mesmo assim (mantém ' + fmtV(conta.valor) + ')\n2. Quitar e corrigir o valor para ' + fmtV(analise.valor) + '\n3. Cancelar', m);
+      await falar(jid, '⚠️ O comprovante é de ' + fmtV(analise.valor) + ', mas a conta "' + conta.descricao + '" está lançada com ' + fmtV(conta.valor) + ' (venc. ' + fmtD(conta.vencimento) + ').\n1. Quitar mesmo assim (mantém ' + fmtV(conta.valor) + ')\n2. Quitar e corrigir o valor para ' + fmtV(analise.valor) + '\n3. Cancelar', m);
       return;
     }
     const dataPg = /^\d{4}-\d{2}-\d{2}$/.test(analise.data_pagamento || '') ? analise.data_pagamento : hojeISO();
@@ -1205,7 +1256,7 @@ async function executar({ jid, m, quem, slug, media, analise, padraoGrupo }) {
       if (cands.length === 1 && !cands[0].tem_anexo_conta) return anexarNoAcerto({ jid, m, quem, slug, media, acertoId: cands[0].id });
       const opcoes = cands.map(c => ({ id: c.id })).concat([{ adiantar: true }, { cancelar: true }]);
       pendentes[jid] = { tipo: 'acerto_comp', opcoes, slug, media, analise, quando: Date.now() };
-      await responder(jid, '📎 Comprovante de ' + fmtV(analise.valor || conta.valor) + ' (' + fmtD(dataPg) + '). A conta pendente parecida é "' + conta.descricao + '" com vencimento ' + fmtD(conta.vencimento) + ' — muito à frente, então não quitei sozinho.\n'
+      await falar(jid, '📎 Comprovante de ' + fmtV(analise.valor || conta.valor) + ' (' + fmtD(dataPg) + '). A conta pendente parecida é "' + conta.descricao + '" com vencimento ' + fmtD(conta.vencimento) + ' — muito à frente, então não quitei sozinho.\n'
         + cands.map((c, i) => (i + 1) + '. Anexar no Acerto: ' + c.descricao + ' — ' + fmtV(c.saida) + ' — ' + fmtD(c.data)).join('\n') + (cands.length ? '\n' : '')
         + (cands.length + 1) + '. Quitar "' + conta.descricao + '" adiantado\n' + (cands.length + 2) + '. Cancelar', m);
       return;
@@ -1222,7 +1273,7 @@ async function executar({ jid, m, quem, slug, media, analise, padraoGrupo }) {
     lembrarUltimo(jid, slug, [conta.id], 'alterar', antes);
     registrar('quitar', nomeEmp + ': ' + conta.descricao + ' ' + fmtV(conta.valor), { quem, empresa: slug });
     const atual = db.getContaPagarById(slug, conta.id);
-    await responder(jid, '✅ *' + nomeEmp + '* — ' + (analise.pelaLinha ? '(comprovante reconhecido pela linha digitável do boleto) ' : '') + (jaPaga ? 'a conta já estava paga' + (comprovante ? '; anexei ' + (ehNota ? 'a nota/OS.' : 'o comprovante.') : '.') : 'marquei como paga' + (comprovante ? ' e anexei ' + (ehNota ? 'a nota/OS (mande o comprovante quando tiver).' : 'o comprovante.') : '.')) + '\n' + resumoConta(atual)
+    await falar(jid, '✅ *' + nomeEmp + '* — ' + (analise.pelaLinha ? '(comprovante reconhecido pela linha digitável do boleto) ' : '') + (jaPaga ? 'a conta já estava paga' + (comprovante ? '; anexei ' + (ehNota ? 'a nota/OS.' : 'o comprovante.') : '.') : 'marquei como paga' + (comprovante ? ' e anexei ' + (ehNota ? 'a nota/OS (mande o comprovante quando tiver).' : 'o comprovante.') : '.')) + '\n' + resumoConta(atual)
       + (analise.valor && Math.abs(analise.valor - atual.valor) > 0.01 ? '\n⚠️ Valor do comprovante (' + fmtV(analise.valor) + ') difere do lançado (' + fmtV(atual.valor) + ').' : '') + DICA, m);
     return;
   }
@@ -1237,7 +1288,7 @@ async function executar({ jid, m, quem, slug, media, analise, padraoGrupo }) {
     if (analise.vencimento && dados.vencimento && Math.abs(new Date(dados.vencimento) - new Date(analise.vencimento)) > 60 * 86400000) dados.vencimento = analise.vencimento;
     // data fora do razoável (fator de vencimento mal lido): não usa
     if (dados.vencimento && (dados.vencimento < somaDias(hojeISO(), -120) || dados.vencimento > somaDias(hojeISO(), 400))) dados.vencimento = analise.vencimento || '';
-    if (!dados.valor) { await responder(jid, 'Não consegui ler o valor do boleto. Manda o PDF ou uma foto mais nítida (ou escreva o valor).', m); return; }
+    if (!dados.valor) { await falar(jid, 'Não consegui ler o valor do boleto. Manda o PDF ou uma foto mais nítida (ou escreva o valor).', m); return; }
     let conta = analise.conta_id ? db.getContaPagarById(slug, analise.conta_id) : null;
     if (conta && conta.pedido_arquivo && conta.boleto_arquivo) {
       let irmas = [];
@@ -1259,7 +1310,7 @@ async function executar({ jid, m, quem, slug, media, analise, padraoGrupo }) {
       guardarHash(media, slug, conta.id);
       lembrarUltimo(jid, slug, [conta.id], 'alterar', antes);
       registrar('boleto', nomeEmp + ': boleto anexado em ' + conta.descricao + (mudou.length ? ' (' + mudou.join('; ').replace(/\*/g, '') + ')' : ''), { quem, empresa: slug });
-      await responder(jid, '📄 *' + nomeEmp + '* — boleto anexado à conta que já existia' + (analise.porValorData ? ' (mesmo valor e vencimento)' : '') + (conta.pedido_arquivo ? ' (parcela do pedido)' : '') + (antes[conta.id].linha_digitavel || antes[conta.id].boleto_arquivo ? ' (substituiu o boleto anterior)' : '') + ':\n'
+      await falar(jid, '📄 *' + nomeEmp + '* — boleto anexado à conta que já existia' + (analise.porValorData ? ' (mesmo valor e vencimento)' : '') + (conta.pedido_arquivo ? ' (parcela do pedido)' : '') + (antes[conta.id].linha_digitavel || antes[conta.id].boleto_arquivo ? ' (substituiu o boleto anterior)' : '') + ':\n'
         + (mudou.length ? '🔁 Atualizei: ' + mudou.join('; ') + '\n' : '') + resumoConta(db.getContaPagarById(slug, conta.id)) + DICA, m);
       if (dados.linha) await enviarLinha(jid, dados.linha);
       return;
@@ -1284,7 +1335,7 @@ async function executar({ jid, m, quem, slug, media, analise, padraoGrupo }) {
       if (mesmas.length) {
         const opcoes = mesmas.map(c => ({ id: c.id })).concat([{ novo: true }]);
         pendentes[jid] = { tipo: 'boleto_troca', opcoes, slug, media, analise, quando: Date.now() };
-        await responder(jid, '📄 Boleto de ' + (dados.fornecedor || dados.beneficiario || analise.fornecedor) + ': ' + fmtV(dados.valor) + ', venc. ' + fmtD(dados.vencimento) + '.\nJá existe conta pendente que pode ser deste boleto (mesmo fornecedor, ou mesmo valor e vencimento próximo). Anexo o boleto nela (atualizo valor e vencimento)?\n'
+        await falar(jid, '📄 Boleto de ' + (dados.fornecedor || dados.beneficiario || analise.fornecedor) + ': ' + fmtV(dados.valor) + ', venc. ' + fmtD(dados.vencimento) + '.\nJá existe conta pendente que pode ser deste boleto (mesmo fornecedor, ou mesmo valor e vencimento próximo). Anexo o boleto nela (atualizo valor e vencimento)?\n'
           + mesmas.map((c, i) => (i + 1) + '. Anexar em: ' + c.descricao + ' — ' + fmtV(c.valor) + ' — venc. ' + fmtD(c.vencimento)).join('\n') + '\n' + (mesmas.length + 1) + '. Não, é uma conta nova', m);
         return;
       }
@@ -1294,7 +1345,7 @@ async function executar({ jid, m, quem, slug, media, analise, padraoGrupo }) {
   }
 
   if (analise.acao === 'criar') {
-    if (!analise.valor) { await responder(jid, 'Não consegui ler o valor. Me diz o valor (ex.: "350,00") junto com a descrição.', m); return; }
+    if (!analise.valor) { await falar(jid, 'Não consegui ler o valor. Me diz o valor (ex.: "350,00") junto com a descrição.', m); return; }
     const comp = completarCampos(slug, analise, padraoGrupo);
     const qtd = analise.parcelas && parseInt(analise.parcelas.qtd, 10) > 1 ? Math.min(parseInt(analise.parcelas.qtd, 10), 60) : 1;
     const valorParc = qtd > 1 ? (parseFloat(analise.parcelas.valor_parcela) || Math.round(parseFloat(analise.valor) / qtd * 100) / 100) : parseFloat(analise.valor);
@@ -1309,7 +1360,7 @@ async function executar({ jid, m, quem, slug, media, analise, padraoGrupo }) {
       if (cands.length === 1 && !cands[0].tem_anexo_conta) return anexarNoAcerto({ jid, m, quem, slug, media, acertoId: cands[0].id });
       if (cands.length) {
         pendentes[jid] = { tipo: 'acerto_comp', opcoes: cands.map(c => ({ id: c.id })).concat([{ novo: true }]), slug, media, analise, quando: Date.now() };
-        await responder(jid, '📎 Comprovante de ' + fmtV(valorParc) + '. Já tem pagamento desse valor no Acerto' + (cands.length === 1 ? ' — é este?' : '. Em qual anexo?') + '\n'
+        await falar(jid, '📎 Comprovante de ' + fmtV(valorParc) + '. Já tem pagamento desse valor no Acerto' + (cands.length === 1 ? ' — é este?' : '. Em qual anexo?') + '\n'
           + cands.map((c, i) => (i + 1) + '. Anexar em: ' + c.descricao + ' — ' + fmtV(c.saida) + ' — ' + fmtD(c.data) + (c.tem_anexo_conta ? ' (a conta já tem um arquivo, ex.: nota/OS)' : '')).join('\n') + '\n' + (cands.length + 1) + '. Não, é um pagamento novo', m);
         return;
       }
@@ -1330,7 +1381,7 @@ async function executar({ jid, m, quem, slug, media, analise, padraoGrupo }) {
       if (susp.length) {
         pendentes[jid] = { tipo: 'trava', opcoes: [{ modo: 'seguir' }, { modo: 'cancelar' }], slug, media, analise, quando: Date.now() };
         registrar('aviso', 'Trava: ' + nomeEmp + ' — ' + descBase + ' ' + fmtV(valorParc) + ': ' + susp.map(x => x.msg).join(' | '), { quem, empresa: slug });
-        await responder(jid, '🚫 *Trava* — não lancei ainda. ' + descBase + ' (' + fmtV(valorParc) + ', ' + nomeEmp + '):\n' + susp.map(x => '• ' + x.msg).join('\n') + '\n1. Lançar mesmo assim (responda "sim")\n2. Cancelar', m);
+        await falar(jid, '🚫 *Trava* — não lancei ainda. ' + descBase + ' (' + fmtV(valorParc) + ', ' + nomeEmp + '):\n' + susp.map(x => '• ' + x.msg).join('\n') + '\n1. Lançar mesmo assim (responda "sim")\n2. Cancelar', m);
         return;
       }
     }
@@ -1367,7 +1418,7 @@ async function executar({ jid, m, quem, slug, media, analise, padraoGrupo }) {
     if (qtd > 1) txt += resumoConta(contas[0]) + '\n   Parcelas: ' + contas.map(c => fmtD(c.vencimento)).join(', ') + ' — ' + fmtV(valorParc) + ' cada (total ' + fmtV(valorParc * qtd) + ')';
     else txt += resumoConta(contas[0]);
     if (!comp.tipo_nota) txt += '\n⚠️ Dentro/Fora não definido — responda D ou F.';
-    await responder(jid, txt + DICA, m);
+    await falar(jid, txt + DICA, m);
     if (analise.ehBoleto && analise.ehBoleto.linha) await enviarLinha(jid, analise.ehBoleto.linha);
     return;
   }
@@ -1388,9 +1439,9 @@ async function executarPedido({ jid, m, quem, slug, nomeEmp, analise, media, pad
     }
   }
   if (!parcelas.length) {
-    if (!total) { await responder(jid, 'Não consegui ler o valor do pedido. Manda o PDF ou uma foto mais nítida.', m); return; }
+    if (!total) { await falar(jid, 'Não consegui ler o valor do pedido. Manda o PDF ou uma foto mais nítida.', m); return; }
     pendentes[jid] = { tipo: 'pedido_cond', opcoes: [], slug, media, analise, quando: Date.now() };
-    await responder(jid, '📦 Pedido de ' + (analise.fornecedor || 'fornecedor') + ' — ' + fmtV(total) + '. Não achei as condições de pagamento. Responda os prazos em dias a partir de ' + fmtD(dataPed) + ' (ex.: 30/60/90) ou "à vista".', m);
+    await falar(jid, '📦 Pedido de ' + (analise.fornecedor || 'fornecedor') + ' — ' + fmtV(total) + '. Não achei as condições de pagamento. Responda os prazos em dias a partir de ' + fmtD(dataPed) + ' (ex.: 30/60/90) ou "à vista".', m);
     return;
   }
   const comp = completarCampos(slug, Object.assign({}, analise, { recorrente: false }), padraoGrupo);
@@ -1417,14 +1468,14 @@ async function executarPedido({ jid, m, quem, slug, nomeEmp, analise, media, pad
     + (analise.produto_a_chegar === false ? '' : '\n🚚 Marcado como *produto a chegar* (aparece em Produtos a Chegar). Quando a mercadoria chegar, responda "chegou" ou marque na tela.')
     + '\nQuando chegarem os boletos, mande aqui: confiro valor e vencimento e anexo em cada parcela.';
   if (!comp.tipo_nota) txt += '\n⚠️ Dentro/Fora não definido — responda D ou F.';
-  await responder(jid, txt + DICA, m);
+  await falar(jid, txt + DICA, m);
 }
 
 // Anexa o comprovante a um lançamento que já está no Acerto (não cria conta nova)
 async function anexarNoAcerto({ jid, m, quem, slug, media, acertoId }) {
   const nomeEmp = (db.getEmpresas().find(e => e.slug === slug) || {}).nome || slug;
   const a = db.getAcertoById(slug, acertoId);
-  if (!a) { await responder(jid, 'Não achei mais esse lançamento no Acerto.', m); return; }
+  if (!a) { await falar(jid, 'Não achei mais esse lançamento no Acerto.', m); return; }
   const conta = a.origem_conta_pagar ? db.getContaPagarById(slug, a.origem_conta_pagar) : null;
   const autor = 'WhatsApp (' + quem + ')';
   if (conta && !conta.comprovante) {
@@ -1441,23 +1492,23 @@ async function anexarNoAcerto({ jid, m, quem, slug, media, acertoId }) {
   }
   guardarHash(media, slug, a.id);
   registrar('quitar', nomeEmp + ': comprovante anexado no Acerto "' + a.descricao + '" ' + fmtV(a.saida), { quem, empresa: slug });
-  await responder(jid, '📎 *' + nomeEmp + '* — esse pagamento já estava no Acerto: "' + a.descricao + '" ' + fmtV(a.saida) + ' em ' + fmtD(a.data) + '. Anexei o comprovante nele (não lancei de novo).\nSe não for esse, responda "desfazer".', m);
+  await falar(jid, '📎 *' + nomeEmp + '* — esse pagamento já estava no Acerto: "' + a.descricao + '" ' + fmtV(a.saida) + ' em ' + fmtD(a.data) + '. Anexei o comprovante nele (não lancei de novo).\nSe não for esse, responda "desfazer".', m);
 }
 
 // Lançamento direto em Movimentação e/ou Conta do Celso
 async function executarLancamento({ jid, m, quem, slug, nomeEmp, analise, media }) {
   const l = Object.assign({}, analise.lancamento || {});
   const valor = parseFloat(l.valor || analise.valor);
-  if (!valor) { await responder(jid, 'Não entendi o valor do lançamento. Ex.: "saída 10.000 reserva na movimentação".', m); return; }
+  if (!valor) { await falar(jid, 'Não entendi o valor do lançamento. Ex.: "saída 10.000 reserva na movimentação".', m); return; }
   if (!l.movimentacao && !l.conta_celso) l.movimentacao = true;
   // falta saber entrada/saída ou débito/crédito: pergunta
   if (l.movimentacao && l.tipo_mov !== 'entrada' && l.tipo_mov !== 'saida') {
     pendentes[jid] = { tipo: 'lanc_tipo', campo: 'tipo_mov', opcoes: [{ v: 'entrada' }, { v: 'saida' }], slug, media, analise: Object.assign({}, analise, { lancamento: l }), quando: Date.now() };
-    await responder(jid, 'Na Movimentação, ' + fmtV(valor) + ' é:\n1. Entrada\n2. Saída', m); return;
+    await falar(jid, 'Na Movimentação, ' + fmtV(valor) + ' é:\n1. Entrada\n2. Saída', m); return;
   }
   if (l.conta_celso && l.tipo_celso !== 'debito' && l.tipo_celso !== 'credito') {
     pendentes[jid] = { tipo: 'lanc_tipo', campo: 'tipo_celso', opcoes: [{ v: 'debito' }, { v: 'credito' }], slug, media, analise: Object.assign({}, analise, { lancamento: l }), quando: Date.now() };
-    await responder(jid, 'Na Conta do Celso, ' + fmtV(valor) + ' é:\n1. Débito (Celso deve)\n2. Crédito (Celso pagou)', m); return;
+    await falar(jid, 'Na Conta do Celso, ' + fmtV(valor) + ' é:\n1. Débito (Celso deve)\n2. Crédito (Celso pagou)', m); return;
   }
   const data = /^\d{4}-\d{2}-\d{2}$/.test(l.data || '') ? l.data : hojeISO();
   const desc = String(l.descricao || analise.descricao || 'Lançamento via WhatsApp').trim();
@@ -1478,7 +1529,7 @@ async function executarLancamento({ jid, m, quem, slug, nomeEmp, analise, media 
   ultimos[jid] = { slug, ids: [], tipo: 'lanc', lanc: feitos, quando: Date.now(), criado: Date.now() };
   paraLigar[jid] = ultimos[jid];
   registrar('criar', nomeEmp + ': ' + feitos.map(f => NOME_TAB[f.tabela]).join(' + ') + ' — ' + desc + ' ' + fmtV(valor), { quem, empresa: slug });
-  await responder(jid, '💰 *' + nomeEmp + '* — lancei:\n' + feitos.map(f => linhaLanc(slug, f)).filter(Boolean).join('\n')
+  await falar(jid, '💰 *' + nomeEmp + '* — lancei:\n' + feitos.map(f => linhaLanc(slug, f)).filter(Boolean).join('\n')
     + (media ? '\n(o anexo não fica guardado nessas abas)' : '')
     + '\n\n_Para corrigir: valor 9500, desc <texto>, venc 20/11 (muda a data) ou desfazer._', m);
 }
@@ -1507,7 +1558,7 @@ async function executarConsulta({ jid, m, slugs, c }) {
   }
   const titulo = (f.status === 'pagas' ? 'Pagas' : f.status === 'pendentes' ? 'A pagar' : 'Contas') + ' de ' + fmtD(f.de) + ' a ' + fmtD(f.ate) + (f.categoria ? ' · categoria ' + f.categoria : '') + (f.texto ? ' · "' + f.texto + '"' : '');
   registrar('consulta', titulo + ': ' + qtd + ' conta(s) ' + fmtV(total));
-  if (!qtd) { await responder(jid, '🔎 ' + titulo + ': nenhuma conta encontrada.', m); return; }
+  if (!qtd) { await falar(jid, '🔎 ' + titulo + ': nenhuma conta encontrada.', m); return; }
   let txt = '🔎 ' + titulo + '\n\n' + blocos.join('\n\n');
   if (blocos.length > 1) txt += '\n\n💰 Total geral: *' + fmtV(total) + '* (' + qtd + ' contas)';
   if (txt.length > 3800) txt = txt.slice(0, 3800) + '\n… (lista cortada — refine a pergunta)';
