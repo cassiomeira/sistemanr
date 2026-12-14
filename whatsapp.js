@@ -280,6 +280,12 @@ async function humanizar(jid, texto) {
 }
 async function falar(jid, texto, quoted) { return responder(jid, await humanizar(jid, texto), quoted); }
 
+// promessa com prazo: o robô nunca fica mudo esperando o WhatsApp ou a IA
+function comPrazo(p, ms, motivo) {
+  let t;
+  return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(motivo)), ms); })]).finally(() => clearTimeout(t));
+}
+
 async function extrairPdfTexto(buffer) {
   try {
     const { PDFParse } = require('pdf-parse');
@@ -946,7 +952,7 @@ async function tratarMensagem(m) {
   let arquivo = null;
   if (media) {
     try {
-      const buffer = await baileys.downloadMediaMessage({ key: m.key, message: msg }, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+      const buffer = await comPrazo(baileys.downloadMediaMessage({ key: m.key, message: msg }, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }), 60000, 'o WhatsApp demorou mais de 1 minuto para entregar o arquivo — reenvie');
       arquivo = { buffer, mimeType: (media.mimetype || '').split(';')[0].toLowerCase(), nome: media.fileName || '' };
     } catch (e) { await responder(jid, 'Não consegui baixar o arquivo: ' + e.message, m); return; }
   }

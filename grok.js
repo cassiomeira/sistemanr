@@ -46,12 +46,23 @@ function textoResposta(data) {
   return ((data && data.output) || []).flatMap(o => o.content || []).map(c => c.text || '').join('');
 }
 
-async function post(apiKey, rota, body, base, rotulo) {
-  const resp = await fetch((base || BASE) + rota, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
-    body: JSON.stringify(body),
-  });
+// prazo de cada chamada à IA: sem isso o fetch espera até 5 min e o robô fica mudo
+const PRAZO_IA = 90000, PRAZO_ARQUIVO = 120000;
+function erroPrazo(e, rotulo, ms) {
+  if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) { const x = new Error((rotulo || 'Grok') + ': sem resposta em ' + Math.round(ms / 1000) + 's'); x.status = 504; return x; }
+  return e;
+}
+async function post(apiKey, rota, body, base, rotulo, prazo) {
+  const ms = prazo || PRAZO_IA;
+  let resp;
+  try {
+    resp = await fetch((base || BASE) + rota, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(ms),
+    });
+  } catch (e) { throw erroPrazo(e, rotulo, ms); }
   const txt = await resp.text();
   let data = {};
   try { data = JSON.parse(txt); } catch (e) { data = { raw: txt }; }
@@ -163,7 +174,9 @@ async function perguntarPdfJson(cfg, buffer, nome, instrucao) {
   fd.append('purpose', 'assistants');
   fd.append('expires_after', '3600');
   fd.append('file', new Blob([buffer], { type: 'application/pdf' }), (nome && /\.pdf$/i.test(nome) ? nome : 'documento.pdf'));
-  const up = await fetch(BASE + '/files', { method: 'POST', headers: { Authorization: 'Bearer ' + cfg.apiKey }, body: fd });
+  let up;
+  try { up = await fetch(BASE + '/files', { method: 'POST', headers: { Authorization: 'Bearer ' + cfg.apiKey }, body: fd, signal: AbortSignal.timeout(60000) }); }
+  catch (e) { throw erroPrazo(e, 'Grok (envio do PDF)', 60000); }
   const upTxt = await up.text();
   let arq = {}; try { arq = JSON.parse(upTxt); } catch (e) {}
   if (!up.ok || !arq.id) throw new Error('Grok (envio do PDF) ' + up.status + ': ' + ((arq.error && (arq.error.message || arq.error)) || upTxt.slice(0, 200)));
@@ -173,7 +186,7 @@ async function perguntarPdfJson(cfg, buffer, nome, instrucao) {
     let erro;
     for (const modelo of modelos) {
       try {
-        const data = await post(cfg.apiKey, '/responses', { model: modelo, input: [{ role: 'user', content: [{ type: 'input_text', text: instrucao + '\n\nResponda somente com o JSON.' }, { type: 'input_file', file_id: arq.id }] }] });
+        const data = await post(cfg.apiKey, '/responses', { model: modelo, input: [{ role: 'user', content: [{ type: 'input_text', text: instrucao + '\n\nResponda somente com o JSON.' }, { type: 'input_file', file_id: arq.id }] }] }, null, 'Grok (leitura do PDF)', PRAZO_ARQUIVO);
         return parseJson(textoResposta(data));
       } catch (e) {
         erro = e;
