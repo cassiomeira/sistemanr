@@ -1513,7 +1513,7 @@ app.post('/api/whatsapp/testar-grok', adminOnly, async (req, res) => {
 const iaConsulta = require('./ia_consulta');
 const iaRel = require('./ia_relatorios');
 iaConsulta.init({ query: (s, sql, p) => db.query_raw(s, sql, p), empresas: () => db.getEmpresas(), grokCfg: () => whatsapp.grokCfg(), grok });
-iaRel.init({ query: (s, sql, p) => db.query_raw(s, sql, p), empresas: () => db.getEmpresas(), grokCfg: () => whatsapp.grokCfg(), grok, trava });
+iaRel.init({ query: (s, sql, p) => db.query_raw(s, sql, p), empresas: () => db.getEmpresas(), grokCfg: () => whatsapp.grokCfg(), grok, trava, dataDir: db.getDataDir() });
 app.post('/api/ia/perguntar', async (req, res) => {
   try {
     const r = await iaConsulta.perguntar({ pergunta: req.body && req.body.pergunta, empresaTela: req.emp, admin: req.user.role === 'admin' });
@@ -1535,6 +1535,23 @@ app.post('/api/ia/extrato', upload.single('arquivo'), async (req, res) => {
 });
 app.get('/api/ia/alertas', (req, res) => {
   try { res.json(iaRel.alertas({ slug: req.query.todas ? '' : req.emp, dias: parseInt(req.query.dias) || 60 })); } catch (e) { res.json({ error: e.message }); }
+});
+// "Este alerta está errado / não precisa": o alerta some do quadro e do WhatsApp; fica guardado (quem e quando) e dá para restaurar
+app.post('/api/ia/alertas/dispensar', (req, res) => {
+  try {
+    const r = iaRel.dispensar(req.body && req.body.itens, req.user.nome);
+    const porEmp = {};
+    for (const it of r.itens) (porEmp[it.empresa] = porEmp[it.empresa] || []).push(it);
+    for (const slug of Object.keys(porEmp)) db.addAuditLog(slug, req.user.nome, 'dispensou alerta', 'Assistente IA', porEmp[slug].map(i => (i.titulo || i.chave) + (i.detalhe ? ' (' + i.detalhe + ')' : '')).join(' | ').slice(0, 900));
+    res.json({ ok: true, dispensados: r.dispensados });
+  } catch (e) { res.json({ error: e.message }); }
+});
+app.post('/api/ia/alertas/restaurar', (req, res) => {
+  try {
+    const r = iaRel.restaurar(String((req.body && req.body.chave) || ''));
+    if (r.ok) db.addAuditLog(r.item.empresa, req.user.nome, 'restaurou alerta', 'Assistente IA', ((r.item.titulo || r.item.chave) + (r.item.detalhe ? ' (' + r.item.detalhe + ')' : '')).slice(0, 900));
+    res.json(r.ok ? { ok: true } : { error: r.error });
+  } catch (e) { res.json({ error: e.message }); }
 });
 app.post('/api/ia/resumo-mes', async (req, res) => {
   try { res.json(await iaRel.resumoMes({ slug: req.body.todas ? '*' : req.emp, mes: req.body.mes })); } catch (e) { res.json({ error: e.message }); }

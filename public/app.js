@@ -4681,21 +4681,51 @@ async function iaPerguntar(){
   finally{btn.disabled=false;}
 }
 let iaUltimosAlertas=null;
+function iaBtnX(ei,tipo,i){return '<button type="button" class="btn btn-sm btn-secondary" style="padding:2px 8px;margin-left:6px;line-height:1.2" title="Alerta errado ou sem importância — dispensar (some e não volta)" data-ia-disp="'+ei+':'+tipo+':'+i+'"><i class="fas fa-times"></i></button>';}
 async function iaAlertas(){
   const out=document.getElementById('ia-alertas-res');out.innerHTML='<i class="fas fa-spinner fa-spin"></i> Verificando...';
   const r=await api('GET','/api/ia/alertas'+(document.getElementById('ia-alertas-todas').checked?'?todas=1':''));
   if(r.error){out.innerHTML='<div style="color:var(--red)">'+iaEsc(r.error)+'</div>';return;}
-  iaUltimosAlertas=r;
-  const blocos=r.empresas.map(e=>{
+  iaUltimosAlertas=r;iaAlertasRender();
+}
+function iaAlertasRender(){
+  const r=iaUltimosAlertas,out=document.getElementById('ia-alertas-res');if(!r)return;
+  const blocos=r.empresas.map((e,ei)=>{
     let h='';
-    if(e.suspeitos.length)h+='<h4 style="margin:10px 0 6px">🚫 Lançamentos suspeitos ('+e.suspeitos.length+')</h4><table class="data-table" style="font-size:12px"><thead><tr><th>Data/Venc.</th><th>Onde</th><th>Descrição</th><th>Valor</th><th>Situação</th><th>Motivo</th></tr></thead><tbody>'+e.suspeitos.map(s=>'<tr><td>'+fD(s.data)+'</td><td>'+(s.tabela==='acerto'?'Acerto':'Contas a Pagar')+'</td><td>'+iaEsc(s.descricao)+'</td><td>'+fmt(s.valor)+'</td><td>'+(s.pago?'paga':'<b style="color:var(--orange)">pendente</b>')+'</td><td>'+iaEsc(s.msg)+'</td></tr>').join('')+'</tbody></table>';
-    if(e.vencidas.qtd)h+='<h4 style="margin:12px 0 6px">⏰ Vencidas sem pagar: '+e.vencidas.qtd+' ('+fmt(e.vencidas.total)+')</h4>'+e.vencidas.itens.map(v=>'<div style="font-size:12px">• '+fD(v.vencimento)+' '+iaEsc(v.descricao)+' — '+fmt(v.valor)+'</div>').join('');
-    if(e.categorias.length)h+='<h4 style="margin:12px 0 6px">📈 Gasto acima do normal (últimos 30 dias x média)</h4>'+e.categorias.map(c=>'<div style="font-size:12px">• '+iaEsc(c.categoria)+': '+fmt(c.ultimos30)+' (média '+fmt(c.media)+')</div>').join('');
-    if(e.aumentos.length)h+='<h4 style="margin:12px 0 6px">⬆️ Conta fixa que subiu</h4>'+e.aumentos.map(x=>'<div style="font-size:12px">• '+iaEsc(x.descricao)+': '+fmt(x.de)+' → '+fmt(x.para)+' (venc. '+fD(x.vencimento)+')</div>').join('');
+    if(e.suspeitos.length)h+='<h4 style="margin:10px 0 6px">🚫 Lançamentos suspeitos ('+e.suspeitos.length+')</h4><table class="data-table" style="font-size:12px"><thead><tr><th>Data/Venc.</th><th>Onde</th><th>Descrição</th><th>Valor</th><th>Situação</th><th>Motivo</th><th></th></tr></thead><tbody>'+e.suspeitos.map((s,i)=>'<tr><td>'+fD(s.data)+'</td><td>'+(s.tabela==='acerto'?'Acerto':'Contas a Pagar')+'</td><td>'+iaEsc(s.descricao)+'</td><td>'+fmt(s.valor)+'</td><td>'+(s.pago?'paga':'<b style="color:var(--orange)">pendente</b>')+'</td><td>'+iaEsc(s.msg)+'</td><td style="white-space:nowrap">'+iaBtnX(ei,'s',i)+'</td></tr>').join('')+'</tbody></table>';
+    if(e.vencidas.qtd)h+='<h4 style="margin:12px 0 6px">⏰ Vencidas sem pagar: '+e.vencidas.qtd+' ('+fmt(e.vencidas.total)+')</h4>'+e.vencidas.itens.map((v,i)=>'<div style="font-size:12px;margin:2px 0">• '+fD(v.vencimento)+' '+iaEsc(v.descricao)+' — '+fmt(v.valor)+iaBtnX(ei,'v',i)+'</div>').join('');
+    if(e.categorias.length)h+='<h4 style="margin:12px 0 6px">📈 Gasto acima do normal (últimos 30 dias x média)</h4>'+e.categorias.map((c,i)=>'<div style="font-size:12px;margin:2px 0">• '+iaEsc(c.categoria)+': '+fmt(c.ultimos30)+' (média '+fmt(c.media)+')'+iaBtnX(ei,'c',i)+'</div>').join('');
+    if(e.aumentos.length)h+='<h4 style="margin:12px 0 6px">⬆️ Conta fixa que subiu</h4>'+e.aumentos.map((x,i)=>'<div style="font-size:12px;margin:2px 0">• '+iaEsc(x.descricao)+': '+fmt(x.de)+' → '+fmt(x.para)+' (venc. '+fD(x.vencimento)+')'+iaBtnX(ei,'a',i)+'</div>').join('');
     if(e.semComprovante.qtd)h+='<div style="font-size:12px;opacity:.75;margin-top:10px">📎 '+e.semComprovante.qtd+' conta(s) paga(s) há mais de 15 dias sem comprovante anexado ('+fmt(e.semComprovante.total)+')</div>';
     return h?'<div class="panel" style="padding:12px;margin-bottom:12px"><h3 style="margin:0 0 4px">'+iaEsc(e.nome)+'</h3>'+h+'</div>':'';
   }).join('');
-  out.innerHTML=blocos||'<div class="panel" style="padding:14px">✅ Nada estranho encontrado.</div>';
+  const disp=r.dispensados||[];
+  const hDisp=disp.length?'<details style="margin-top:16px"><summary style="cursor:pointer;font-size:13px">Alertas dispensados ('+disp.length+') — ver ou restaurar</summary>'+disp.map((d,i)=>'<div style="font-size:12px;margin:6px 0;display:flex;gap:8px;align-items:center"><span style="flex:1">• <b>'+iaEsc(d.empresaNome||d.empresa)+'</b> — '+iaEsc(d.titulo)+(d.detalhe?' <span style="opacity:.75">('+iaEsc(d.detalhe)+')</span>':'')+' <span style="opacity:.6">· dispensado por '+iaEsc(d.por||'?')+' em '+fD(d.em)+'</span></span><button type="button" class="btn btn-sm btn-secondary" data-ia-rest="'+i+'">Restaurar</button></div>').join('')+'</details>':'';
+  out.innerHTML=(blocos||'<div class="panel" style="padding:14px">✅ Nada estranho encontrado.</div>')+hDisp;
+  out.querySelectorAll('[data-ia-disp]').forEach(b=>b.addEventListener('click',()=>iaDispensar(b)));
+  out.querySelectorAll('[data-ia-rest]').forEach(b=>b.addEventListener('click',()=>iaRestaurar(+b.dataset.iaRest)));
+}
+// ✕ ao lado do alerta: "está errado / não precisa" — some do quadro e do WhatsApp (dá para restaurar no fim da página)
+async function iaDispensar(btn){
+  const [ei,tipo,i]=btn.dataset.iaDisp.split(':');const e=iaUltimosAlertas.empresas[+ei];if(!e)return;
+  const lista=tipo==='s'?e.suspeitos:tipo==='v'?e.vencidas.itens:tipo==='c'?e.categorias:e.aumentos;
+  const x=lista[+i];if(!x||!x.chave)return;
+  const item=tipo==='s'?{chave:x.chave,empresa:e.slug,regra:x.regra,titulo:x.descricao,detalhe:x.msg,valor:x.valor}
+    :tipo==='v'?{chave:x.chave,empresa:e.slug,titulo:x.descricao,detalhe:'conta vencida em '+fD(x.vencimento),valor:x.valor}
+    :tipo==='c'?{chave:x.chave,empresa:e.slug,titulo:x.categoria,detalhe:'gasto acima do normal: '+fmt(x.ultimos30)+' (média '+fmt(x.media)+')',valor:x.ultimos30}
+    :{chave:x.chave,empresa:e.slug,titulo:x.descricao,detalhe:'conta fixa subiu: '+fmt(x.de)+' → '+fmt(x.para),valor:x.para};
+  btn.disabled=true;
+  let resp;try{resp=await api('POST','/api/ia/alertas/dispensar',{itens:[item]});}catch(err){btn.disabled=false;return;}
+  if(!resp||!resp.ok||!resp.dispensados){btn.disabled=false;toast('Não consegui dispensar: '+((resp&&resp.error)||'erro'),'error');return;}
+  lista.splice(+i,1);
+  if(tipo==='v'){e.vencidas.qtd=Math.max(0,e.vencidas.qtd-1);e.vencidas.total=Math.max(0,e.vencidas.total-(Number(x.valor)||0));}
+  (iaUltimosAlertas.dispensados=iaUltimosAlertas.dispensados||[]).unshift(Object.assign({},item,{empresaNome:e.nome,por:currentUser&&currentUser.nome,em:new Date().toISOString()}));
+  iaAlertasRender();toast('Alerta dispensado — não volta a aparecer','info');
+}
+async function iaRestaurar(i){
+  const d=(iaUltimosAlertas&&iaUltimosAlertas.dispensados||[])[i];if(!d)return;
+  const r=await api('POST','/api/ia/alertas/restaurar',{chave:d.chave});
+  if(r&&r.ok){toast('Alerta restaurado','info');iaAlertas();}else toast('Não consegui restaurar: '+((r&&r.error)||'erro'),'error');
 }
 async function iaAlertasWhats(){const r=await api('POST','/api/ia/alertas-whatsapp',{});toast(r&&r.ok?(r.nada?'Nada para alertar':'Enviado no WhatsApp'):'Não enviou: '+((r&&(r.motivo||r.error))||'erro'),r&&r.ok?'success':'error');}
 let iaUltimoResumo='';
