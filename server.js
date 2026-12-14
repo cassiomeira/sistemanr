@@ -258,11 +258,13 @@ app.post('/api/contas-pagar', (req, res) => {
 });
 // Atualiza uma conta a pagar aplicando as regras de negócio (acerto ao marcar pago, débito/crédito de caixa).
 // Usada pela rota PUT e pelo módulo WhatsApp.
-function aplicarAlteracaoConta(slug, id, b, quem) {
+// opt.ia = { q: quem mandou a mensagem, evento: false p/ não registrar } quando quem altera é o robô do WhatsApp (marca "feito pela IA")
+function aplicarAlteracaoConta(slug, id, b, quem, opt) {
+  const ia = opt && opt.ia;
   console.log(`PUT /contas-pagar/${id}`, b);
   // Ler estado ANTERIOR antes de atualizar (importante para lógica de caixa)
   let contaAnterior = null;
-  if (b.caixa_id !== undefined || b.pago_por !== undefined) {
+  if (b.caixa_id !== undefined || b.pago_por !== undefined || ia) {
     contaAnterior = db.getContaPagarById(slug, id);
   }
   // Atualizar o registro
@@ -283,7 +285,7 @@ function aplicarAlteracaoConta(slug, id, b, quem) {
         const jaExiste = db.acertoJaExiste(slug, conta.id);
         console.log('Acerto já existe?', jaExiste);
         if (!jaExiste) {
-          db.addAcerto(slug, {
+          const novo = {
             id: uid(), data: new Date().toISOString().split('T')[0],
             descricao: (/\(cart[aã]o\)/i.test(conta.descricao) ? 'Cartão: ' : 'Boleto: ') + conta.descricao + ' (pago por ' + b.pago_por + ')',
             entrada: 0, saida: conta.valor, categoria: conta.categoria || 'Outros',
@@ -291,7 +293,9 @@ function aplicarAlteracaoConta(slug, id, b, quem) {
             recorrente: conta.recorrente ? 1 : 0,
             tipo_nota: conta.tipo_nota || '',
             origem_conta_pagar: conta.id
-          });
+          };
+          db.addAcerto(slug, novo, ia ? db.juntarIA('', { a: 'criou', d: 'saída da conta paga, pago por ' + b.pago_por, q: ia.q }) : '');
+          db.addAuditLog(slug, quem, 'criou', 'Acerto', 'ID: ' + novo.id + ' - ' + novo.descricao + ' - Saída: ' + novo.saida + ' (conta a pagar ' + conta.id + ' paga)');
           console.log('✅ Acerto criado para conta', conta.id);
         }
       }
@@ -313,8 +317,14 @@ function aplicarAlteracaoConta(slug, id, b, quem) {
       console.log(`✅ Debitado ${contaAnterior.valor} do caixa ${novoCaixa}`);
     }
   }
+  if (ia && ia.evento !== false) {
+    try { const ev = db.eventoIAConta(contaAnterior, b); if (ev) db.registrarIA(slug, 'contas_pagar', id, Object.assign(ev, { q: ia.q })); }
+    catch (err) { console.error('Marca da IA:', err.message); }
+  }
   db.addAuditLog(slug, quem, 'alterou', 'Contas a Pagar', 'ID: ' + id + ' - ' + JSON.stringify(b));
 }
+// "WhatsApp (Cassio)" -> "Cassio" (quem mandou a mensagem para o robô)
+const quemDoRobo = q => String(q || '').replace(/^WhatsApp \(([\s\S]*)\)$/, '$1');
 app.put('/api/contas-pagar/:id', (req, res) => {
   const antes = db.getContaPagarById(req.emp, req.params.id);
   if (antes) {
@@ -1891,8 +1901,13 @@ app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.ht
 db.init().then(() => {
   app.listen(PORT, '0.0.0.0', () => console.log(`✅ Sistema rodando em http://0.0.0.0:${PORT}`));
   whatsapp.init({
-    atualizarConta: (slug, id, fields, quem) => aplicarAlteracaoConta(slug, id, fields, quem),
-    criarConta: (slug, item, quem) => { db.addContaPagar(slug, item); db.addAuditLog(slug, quem, 'criou', 'Contas a Pagar', 'ID: ' + item.id + ' - ' + item.descricao + ' - R$ ' + item.valor); },
+    // tudo o que o robô grava sai com a marca "feito pela IA" (coluna ia_log)
+    atualizarConta: (slug, id, fields, quem, opt) => aplicarAlteracaoConta(slug, id, fields, quem, { ia: { q: quemDoRobo(quem), evento: !(opt && opt.semEvento) } }),
+    criarConta: (slug, item, quem, opt) => {
+      const ev = Object.assign({ a: 'criou' }, (opt && opt.evento) || {}, { q: quemDoRobo(quem) });
+      db.addContaPagar(slug, item, db.juntarIA(item.ia_log || '', ev));
+      db.addAuditLog(slug, quem, 'criou', 'Contas a Pagar', 'ID: ' + item.id + ' - ' + item.descricao + ' - R$ ' + item.valor);
+    },
     verificarTrava: (slug, tipo, item, opt) => { try { return trava.verificar(slug, tipo, item, opt); } catch (e) { return []; } },
     excluirConta: (slug, id, quem) => { db.delContaPagar(slug, id); db.addAuditLog(slug, quem, 'excluiu', 'Contas a Pagar', 'ID: ' + id + ' (desfeito pelo WhatsApp)'); },
   });

@@ -165,6 +165,8 @@ function initDB(dbInstance) {
   try { dbInstance.run('ALTER TABLE acerto ADD COLUMN localidade TEXT DEFAULT ""'); } catch(e) {}
   try { dbInstance.run('ALTER TABLE acerto ADD COLUMN condutor TEXT DEFAULT ""'); } catch(e) {}
   try { dbInstance.run('ALTER TABLE acerto ADD COLUMN comprovante TEXT DEFAULT ""'); } catch(e) {}
+  // Marca "feito pela IA" (robô do WhatsApp): lista JSON do que a IA fez no lançamento (vazio = feito à mão)
+  for (const t of ['contas_pagar', 'acerto', 'movimentacao', 'conta_dono']) { try { dbInstance.run("ALTER TABLE " + t + " ADD COLUMN ia_log TEXT DEFAULT ''"); } catch(e) {} }
   // Garantir categoria Abastecimento
   try {
     const catRaw = dbInstance.exec("SELECT valor FROM configuracoes WHERE chave='categoriasLoja'")[0]?.values[0][0];
@@ -537,6 +539,112 @@ function query(slug, sql, params) { const s = getDB(slug).db.prepare(sql); if (p
 function run(slug, sql, params) { getDB(slug).db.run(sql, params); persist(slug); }
 function scalar(slug, sql, params) { const r = getDB(slug).db.exec(sql, params); return r[0]?.values[0][0] || 0; }
 
+// ---- Marca "feito pela IA" (robô do WhatsApp) ----
+// ia_log = lista JSON [{ a, d, q, em, pp }]: a = criou | quitou | anexou | alterou | moveu; d = detalhe;
+// q = quem mandou a mensagem; em = data/hora ISO; pp = pago_por gravado pela IA. Só o robô grava (a tela não consegue).
+const TABELAS_IA = ['contas_pagar', 'acerto', 'movimentacao', 'conta_dono'];
+function lerIA(t) { try { const a = JSON.parse(t || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+function juntarIA(atual, ev) {
+  const lista = lerIA(atual);
+  if (ev && ev.a) {
+    const e = { a: String(ev.a), em: ev.em || new Date().toISOString() };
+    if (ev.d) e.d = String(ev.d).substring(0, 200);
+    if (ev.q) e.q = String(ev.q).substring(0, 60);
+    if (ev.pp) e.pp = String(ev.pp).substring(0, 60);
+    lista.push(e);
+  }
+  return lista.length ? JSON.stringify(lista.slice(-15)) : '';
+}
+const NOMES_CAMPO_IA = { valor: 'valor', vencimento: 'vencimento', descricao: 'descrição', categoria: 'categoria', fornecedor: 'fornecedor', recorrente: 'recorrente', tipo_nota: 'D/F', a_chegar: 'a chegar', boleto_chegou: 'boleto chegou', linha_digitavel: 'linha digitável', caixa_id: 'caixa', data: 'data', entrada: 'valor', saida: 'valor', tipo: 'débito/crédito' };
+const pagaIA = c => !!(c && c.pago_por && c.pago_por !== 'A Pagar');
+// Resume numa ação só o que uma alteração da IA fez numa conta a pagar (antes = conta antes da alteração)
+function eventoIAConta(antes, b) {
+  b = b || {};
+  const arqs = [];
+  if (b.comprovante) arqs.push('comprovante');
+  if (b.boleto_arquivo) arqs.push('boleto');
+  if (b.pedido_arquivo) arqs.push('pedido/nota');
+  let campos = Object.keys(b).filter(k => NOMES_CAMPO_IA[k]);
+  if (b.boleto_arquivo) campos = campos.filter(k => k !== 'boleto_chegou' && k !== 'linha_digitavel');
+  const nomes = [...new Set(campos.map(k => NOMES_CAMPO_IA[k]))];
+  const mudou = nomes.length ? '; mudou ' + nomes.join(', ') : '';
+  if (pagaIA(b) && !pagaIA(antes)) return { a: 'quitou', d: 'pago por ' + b.pago_por + (arqs.length ? ' + ' + arqs.join(', ') : '') + mudou, pp: b.pago_por };
+  if (arqs.length) return { a: 'anexou', d: arqs.join(', ') + mudou };
+  if (b.pago_por !== undefined && !pagaIA(b) && pagaIA(antes)) nomes.push('voltou para pendente');
+  else if (b.pago_por !== undefined && pagaIA(b) && antes && b.pago_por !== antes.pago_por) nomes.push('pago por ' + b.pago_por);
+  return nomes.length ? { a: 'alterou', d: nomes.join(', ') } : null;
+}
+function nomesCamposIA(f) { return [...new Set(Object.keys(f || {}).filter(k => NOMES_CAMPO_IA[k]).map(k => NOMES_CAMPO_IA[k]))].join(', '); }
+
+// Uma vez por empresa: marca, pela auditoria, o que o robô do WhatsApp fez antes de existir a coluna ia_log.
+// Só vale o que ainda está de pé (pagamento com o mesmo "pago por", anexo com o mesmo arquivo); desfazer apaga.
+function marcarIAAntigos(slug) {
+  const e = getDB(slug), d = e.db;
+  const q = (sql, p) => { const st = d.prepare(sql); if (p) st.bind(p); const r = []; while (st.step()) r.push(st.getAsObject()); st.free(); return r; };
+  if (q("SELECT 1 AS x FROM configuracoes WHERE chave='ia_log_antigos'").length) return null;
+  const SECOES = { 'Contas a Pagar': 'contas_pagar', 'Acerto': 'acerto', 'Movimentação': 'movimentacao', 'Conta Dono': 'conta_dono' };
+  const porItem = {};
+  const logs = q("SELECT data, usuario, acao, secao, detalhes FROM auditoria WHERE usuario LIKE 'WhatsApp (%' ORDER BY data, id");
+  for (const l of logs) {
+    const tab = SECOES[l.secao]; if (!tab) continue;
+    const m = /^ID: (\S+)(?: - ([\s\S]*))?$/.exec(l.detalhes || ''); if (!m) continue;
+    const k = tab + '|' + m[1], resto = m[2] || '';
+    const lista = porItem[k] || (porItem[k] = []);
+    const base = { q: String(l.usuario).replace(/^WhatsApp \(([\s\S]*)\)$/, '$1'), em: l.data };
+    if (l.acao === 'criou') { lista.push(Object.assign({ a: 'criou' }, base)); continue; }
+    if (l.acao !== 'alterou') continue;
+    if (/desfeito pelo WhatsApp/.test(resto)) { // desfazer volta tudo o que o robô fez naquela vez
+      const ult = lista[lista.length - 1];
+      if (ult && ult.a !== 'criou') { const lim = new Date(ult.em).getTime() - 120000; while (lista.length && lista[lista.length - 1].a !== 'criou' && new Date(lista[lista.length - 1].em).getTime() >= lim) lista.pop(); }
+      continue;
+    }
+    if (tab === 'acerto') { if (/anexou comprovante/.test(resto)) lista.push(Object.assign({ a: 'anexou', d: 'comprovante' }, base)); continue; }
+    let b = null; try { b = JSON.parse(resto); } catch (x) {}
+    if (!b || typeof b !== 'object') continue;
+    if (tab === 'contas_pagar') { const ev = eventoIAConta(null, b); if (ev) lista.push(Object.assign(ev, base, { _b: b })); }
+    else { const n = nomesCamposIA(b); if (n) lista.push(Object.assign({ a: 'alterou', d: n }, base)); }
+  }
+  const final = {};
+  for (const k of Object.keys(porItem)) {
+    const i = k.indexOf('|'), tab = k.substring(0, i), id = k.substring(i + 1);
+    const row = q('SELECT * FROM ' + tab + ' WHERE id=?', [id])[0];
+    if (!row) continue;
+    const lista = [];
+    for (const ev of porItem[k]) {
+      const b = ev._b; delete ev._b;
+      const arqOk = b && ['comprovante', 'boleto_arquivo', 'pedido_arquivo'].some(c => b[c] && b[c] === row[c]);
+      if (tab === 'contas_pagar' && ev.a === 'quitou' && row.pago_por !== ev.pp) { if (arqOk) lista.push(Object.assign(ev, { a: 'anexou', d: 'comprovante', pp: undefined })); continue; }
+      if (tab === 'contas_pagar' && ev.a === 'anexou' && !arqOk) continue;
+      if (tab === 'acerto' && ev.a === 'anexou' && !row.comprovante) continue;
+      if (ev.pp === undefined) delete ev.pp;
+      lista.push(ev);
+      // a saída no Acerto que o robô criou ao quitar (mesmo dia da quitação)
+      if (tab === 'contas_pagar' && ev.a === 'quitou') {
+        for (const a of q('SELECT id, data FROM acerto WHERE origem_conta_pagar=?', [id])) {
+          if (a.data !== String(ev.em).substring(0, 10)) continue;
+          const ka = 'acerto|' + a.id;
+          (final[ka] = final[ka] || []).push({ a: 'criou', d: 'saída da conta paga, pago por ' + ev.pp, q: ev.q, em: ev.em });
+        }
+      }
+    }
+    if (lista.length) final[k] = (final[k] || []).concat(lista);
+  }
+  let marcados = 0;
+  for (const k of Object.keys(final)) {
+    const i = k.indexOf('|'), tab = k.substring(0, i), id = k.substring(i + 1);
+    const lista = final[k].sort((x, y) => String(x.em).localeCompare(String(y.em))).slice(-15);
+    d.run('UPDATE ' + tab + " SET ia_log=? WHERE id=? AND COALESCE(ia_log,'')=''", [JSON.stringify(lista), id]);
+    marcados += d.getRowsModified();
+  }
+  d.run("INSERT OR REPLACE INTO configuracoes (chave, valor) VALUES ('ia_log_antigos', ?)", [new Date().toISOString() + ' (' + marcados + ' marcados)']);
+  fs.writeFileSync(e.path, Buffer.from(d.export()));
+  return marcados;
+}
+function marcarIAAntigosSeguro(slug) {
+  try { const n = marcarIAAntigos(slug); if (n) console.log('🤖 Marca da IA: ' + n + ' lançamento(s) antigo(s) do WhatsApp marcados em ' + slug); }
+  catch (err) { console.error('Marca da IA (antigos) em ' + slug + ':', err.message); }
+}
+
 function getDbPath(slug) { return getDB(slug).path; }
 function replaceDB(slug, buffer) {
   const e = getDB(slug);
@@ -544,6 +652,7 @@ function replaceDB(slug, buffer) {
   initDB(inst); // aplica migrações no banco restaurado (pode vir de versão antiga)
   e.db = inst;
   fs.writeFileSync(e.path, Buffer.from(inst.export()));
+  marcarIAAntigosSeguro(slug);
 }
 
 module.exports = {
@@ -558,6 +667,7 @@ module.exports = {
     initUsersDB();
     const empresas = loadEmpresas();
     empresas.forEach(e => getDB(e.slug));
+    empresas.forEach(e => marcarIAAntigosSeguro(e.slug));
     return true;
   },
 
@@ -643,13 +753,13 @@ module.exports = {
   // -- Acerto Financeiro --
   getAcerto(slug, mes) {
     // comprovante_conta: comprovante anexado na conta a pagar que gerou esta saída (para abrir pelo Acerto)
-    const sel = "SELECT a.*, COALESCE(NULLIF(a.comprovante, ''), cp.comprovante, '') AS comprovante_conta, COALESCE(cp.boleto_arquivo, '') AS documento_conta, COALESCE(cp.pedido_arquivo, '') AS pedido_conta FROM acerto a LEFT JOIN contas_pagar cp ON cp.id = a.origem_conta_pagar";
+    const sel = "SELECT a.*, COALESCE(NULLIF(a.comprovante, ''), cp.comprovante, '') AS comprovante_conta, COALESCE(cp.boleto_arquivo, '') AS documento_conta, COALESCE(cp.pedido_arquivo, '') AS pedido_conta, COALESCE(cp.ia_log, '') AS ia_conta FROM acerto a LEFT JOIN contas_pagar cp ON cp.id = a.origem_conta_pagar";
     if (mes) return query(slug, sel + ' WHERE a.data LIKE ? ORDER BY a.data DESC', [mes + '%']);
     return query(slug, sel + ' ORDER BY a.data DESC');
   },
-  addAcerto(slug, item) {
-    run(slug, 'INSERT INTO acerto (id,data,descricao,entrada,saida,categoria,recorrente,tipo_nota,origem_conta_pagar,fornecedor,veiculo,placa,km,localidade,condutor,a_chegar) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      [item.id, item.data, item.descricao, item.entrada || 0, item.saida || 0, item.categoria, item.recorrente ? 1 : 0, item.tipo_nota || '', item.origem_conta_pagar || '', item.fornecedor || '', item.veiculo || '', item.placa || '', item.km || '', item.localidade || '', item.condutor || '', item.a_chegar ? 1 : 0]);
+  addAcerto(slug, item, marcaIA) {
+    run(slug, 'INSERT INTO acerto (id,data,descricao,entrada,saida,categoria,recorrente,tipo_nota,origem_conta_pagar,fornecedor,veiculo,placa,km,localidade,condutor,a_chegar,ia_log) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      [item.id, item.data, item.descricao, item.entrada || 0, item.saida || 0, item.categoria, item.recorrente ? 1 : 0, item.tipo_nota || '', item.origem_conta_pagar || '', item.fornecedor || '', item.veiculo || '', item.placa || '', item.km || '', item.localidade || '', item.condutor || '', item.a_chegar ? 1 : 0, marcaIA || '']);
     
     // Atualizar KM do veiculo se for abastecimento e se veio o ID (enviado pelo frontend)
     if (item.categoria === 'Abastecimento' && item.veiculo_id && item.km) {
@@ -723,9 +833,9 @@ module.exports = {
     if (mes) return query(slug, 'SELECT * FROM contas_pagar WHERE vencimento LIKE ? ORDER BY vencimento DESC', [mes + '%']);
     return query(slug, 'SELECT * FROM contas_pagar ORDER BY vencimento DESC');
   },
-  addContaPagar(slug, item) {
-    run(slug, 'INSERT INTO contas_pagar (id,vencimento,descricao,valor,recorrente,boleto_chegou,pago_por,categoria,tipo_nota,fornecedor,a_chegar,grupo_parcela,linha_digitavel) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      [item.id, item.vencimento, item.descricao, item.valor, item.recorrente ? 1 : 0, item.boleto_chegou ? 1 : 0, item.pago_por || '', item.categoria || 'Outros', item.tipo_nota || '', item.fornecedor || '', item.a_chegar ? 1 : 0, item.grupo_parcela || '', item.linha_digitavel || '']);
+  addContaPagar(slug, item, marcaIA) {
+    run(slug, 'INSERT INTO contas_pagar (id,vencimento,descricao,valor,recorrente,boleto_chegou,pago_por,categoria,tipo_nota,fornecedor,a_chegar,grupo_parcela,linha_digitavel,ia_log) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      [item.id, item.vencimento, item.descricao, item.valor, item.recorrente ? 1 : 0, item.boleto_chegou ? 1 : 0, item.pago_por || '', item.categoria || 'Outros', item.tipo_nota || '', item.fornecedor || '', item.a_chegar ? 1 : 0, item.grupo_parcela || '', item.linha_digitavel || '', marcaIA || '']);
   },
   updateContaPagar(slug, id, fields) {
     const sets = [], vals = [];
@@ -885,7 +995,7 @@ module.exports = {
 
   // -- Conta Dono --
   getContaDono(slug, mes) { if (mes) return query(slug, 'SELECT * FROM conta_dono WHERE data LIKE ? ORDER BY data DESC', [mes + '%']); return query(slug, 'SELECT * FROM conta_dono ORDER BY data DESC'); },
-  addContaDono(slug, item) { run(slug, 'INSERT INTO conta_dono (id,data,tipo,descricao,valor,origem_cheque) VALUES (?,?,?,?,?,?)', [item.id, item.data, item.tipo, item.descricao, item.valor, item.origem_cheque || '']); },
+  addContaDono(slug, item, marcaIA) { run(slug, 'INSERT INTO conta_dono (id,data,tipo,descricao,valor,origem_cheque,ia_log) VALUES (?,?,?,?,?,?,?)', [item.id, item.data, item.tipo, item.descricao, item.valor, item.origem_cheque || '', marcaIA || '']); },
   delContaDono(slug, id) { run(slug, 'DELETE FROM conta_dono WHERE id=?', [id]); },
   delContaDonoByCheque(slug, chequeId) { run(slug, 'DELETE FROM conta_dono WHERE origem_cheque=?', [chequeId]); },
   updateContaDono(slug, id, fields) {
@@ -1131,9 +1241,9 @@ module.exports = {
     if (mes) return query(slug, 'SELECT * FROM movimentacao WHERE data LIKE ? ORDER BY data DESC', [mes + '%']);
     return query(slug, 'SELECT * FROM movimentacao ORDER BY data DESC');
   },
-  addMovimentacao(slug, item) {
-    run(slug, 'INSERT INTO movimentacao (id,data,descricao,entrada,saida,diferenca) VALUES (?,?,?,?,?,?)',
-      [item.id, item.data, item.descricao, item.entrada || 0, item.saida || 0, item.diferenca || 0]);
+  addMovimentacao(slug, item, marcaIA) {
+    run(slug, 'INSERT INTO movimentacao (id,data,descricao,entrada,saida,diferenca,ia_log) VALUES (?,?,?,?,?,?,?)',
+      [item.id, item.data, item.descricao, item.entrada || 0, item.saida || 0, item.diferenca || 0, marcaIA || '']);
   },
   updateMovimentacaoDiferenca(slug, id, diferenca) {
     run(slug, 'UPDATE movimentacao SET diferenca=? WHERE id=?', [diferenca, id]);
@@ -1334,6 +1444,41 @@ module.exports = {
   getFiscalItensByCnpj(slug, cnpj) { return query(slug, 'SELECT * FROM fiscal_itens WHERE cnpj=?', [cnpj]); },
   countFiscalItens(slug) { return scalar(slug, 'SELECT COUNT(*) FROM fiscal_itens') || 0; },
   getNotasComXmlIds(slug) { return query(slug, "SELECT id FROM notas_recebidas WHERE tipo='completa' AND xml IS NOT NULL AND xml != ''"); },
+
+  // -- Marca "feito pela IA" (só o robô do WhatsApp chama) --
+  juntarIA, lerIA, eventoIAConta, nomesCamposIA, marcarIAAntigos,
+  registrarIA(slug, tabela, id, ev) {
+    if (!TABELAS_IA.includes(tabela) || !id || !ev) return false;
+    const r = query(slug, 'SELECT ia_log FROM ' + tabela + ' WHERE id=?', [id])[0];
+    if (!r) return false;
+    run(slug, 'UPDATE ' + tabela + ' SET ia_log=? WHERE id=?', [juntarIA(r.ia_log, ev), id]);
+    return true;
+  },
+  registrarIAAcertoPorConta(slug, contaId, ev) {
+    if (!contaId || !ev) return 0;
+    const rs = query(slug, 'SELECT id, ia_log FROM acerto WHERE origem_conta_pagar=?', [contaId]);
+    rs.forEach(r => getDB(slug).db.run('UPDATE acerto SET ia_log=? WHERE id=?', [juntarIA(r.ia_log, ev), r.id]));
+    if (rs.length) persist(slug);
+    return rs.length;
+  },
+  // desfazer pelo WhatsApp: tira o último registro daquela ação / volta a marca como estava
+  tirarUltimoIA(slug, tabela, id, acao) {
+    if (!TABELAS_IA.includes(tabela) || !id) return false;
+    const r = query(slug, 'SELECT ia_log FROM ' + tabela + ' WHERE id=?', [id])[0];
+    if (!r) return false;
+    const lista = lerIA(r.ia_log);
+    for (let i = lista.length - 1; i >= 0; i--) {
+      if (acao && lista[i].a !== acao) continue;
+      lista.splice(i, 1);
+      run(slug, 'UPDATE ' + tabela + ' SET ia_log=? WHERE id=?', [lista.length ? JSON.stringify(lista) : '', id]);
+      return true;
+    }
+    return false;
+  },
+  definirIA(slug, tabela, id, texto) {
+    if (!TABELAS_IA.includes(tabela) || !id) return;
+    run(slug, 'UPDATE ' + tabela + ' SET ia_log=? WHERE id=?', [texto || '', id]);
+  },
 
   // -- Auditoria --
   addAuditLog(slug, usuario, acao, secao, detalhes) {

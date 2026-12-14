@@ -230,7 +230,7 @@
                         <span class="badge badge-blue">Saldo: <b id="ac-saldo">R$ 0,00</b></span>
                     </div>
                 </div>
-                <div class="filter-bar"><label>Filtrar:</label><select id="ac-filtro"><option value="todos">Todos</option><option value="D">D - Com Nota</option><option value="F">F - Sem Nota</option><option value="rec">Recorrentes</option></select></div>
+                <div class="filter-bar"><label>Filtrar:</label><select id="ac-filtro"><option value="todos">Todos</option><option value="D">D - Com Nota</option><option value="F">F - Sem Nota</option><option value="rec">Recorrentes</option><option value="ia">Com marca da IA</option></select></div>
                 <div class="table-wrap"><table class="data-table" id="tabelaAcerto"><thead><tr><th>Data</th><th>Descrição</th><th>Entrada</th><th>Saída</th><th>Cat.</th><th>Forn.</th><th>Rec.</th><th>D/F</th><th>Ações</th></tr></thead><tbody></tbody></table></div>
             </div>
             <!-- GRÁFICOS -->
@@ -330,6 +330,7 @@
                 <div class="panel-header">
                     <h3><i class="fas fa-list"></i> Contas a Pagar</h3>
                     <button id="btnToggleOcultarPagas" class="btn btn-sm btn-outline" style="font-size:11px;margin-left:auto" onclick="NR.toggleOcultarPagas()"><i class="fas fa-eye-slash"></i> Ocultando Pagas</button>
+                    <button id="btnSoIA" class="btn btn-sm btn-outline" style="font-size:11px;margin-left:10px" onclick="NR.toggleSoIA()" title="Mostrar só as contas que a IA do WhatsApp lançou, pagou ou alterou"><i class="fas fa-robot"></i> Só IA</button>
                     <button class="btn btn-sm btn-danger" style="font-size:11px;margin-left:10px" onclick="NR.confirmClear('Contas a Pagar','contas-pagar')"><i class="fas fa-trash"></i> Excluir Tudo</button>
                     <div class="summary-badges">
                         <span class="badge badge-red">Total Pendente: <b id="cp-total-pend">R$ 0,00</b></span>

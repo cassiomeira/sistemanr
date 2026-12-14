@@ -16,7 +16,15 @@ for (const d of [path.join(dataDir, 'whatsapp'), comprovantesDir]) if (!fs.exist
 const MARCA = '🤖'; // prefixo das respostas do próprio sistema (para não reprocessar)
 const MAX_LOG = 60;
 
-let deps = {}; // { atualizarConta(slug,id,fields,quem), criarConta(slug,item,quem) } — injetados pelo server.js
+let deps = {}; // { atualizarConta(slug,id,fields,quem,opt), criarConta(slug,item,quem,opt) } — injetados pelo server.js
+// Marca "feito pela IA" (coluna ia_log) no que o robô grava direto no banco; as contas a pagar são marcadas pelo server.js
+function marcaIA(slug, tabela, id, ev, quem) {
+  try { if (typeof db.registrarIA === 'function') db.registrarIA(slug, tabela, id, Object.assign({ q: quem }, ev)); } catch (e) { console.error('[WA] marca IA:', e.message); }
+}
+function marcaIANova(ev, quem) {
+  try { return typeof db.juntarIA === 'function' ? db.juntarIA('', Object.assign({ q: quem }, ev)) : ''; } catch (e) { return ''; }
+}
+function semMarcaIA(fn) { try { if (typeof fn === 'function') fn(); } catch (e) { console.error('[WA] marca IA:', e.message); } }
 let sock = null, baileys = null, logger = null;
 let estado = { status: 'desligado', qr: '', numero: '', erro: '', desde: '' };
 let reconectarTimer = null, tentativas = 0, conectando = false;
@@ -516,6 +524,7 @@ function idCitado(msg) {
 // Move as contas do último lançamento para outra empresa (mesmo id, mesmos anexos; se paga, o Acerto muda junto)
 function moverParaEmpresa(u, contas, destino, autor) {
   const origem = u.slug;
+  const nomeOrigem = (db.getEmpresas().find(e => e.slug === origem) || {}).nome || origem;
   const cats = db.getConfig(destino).categoriasLoja || [];
   const hist = historico(destino);
   for (const c of contas) {
@@ -526,11 +535,11 @@ function moverParaEmpresa(u, contas, destino, autor) {
     const h = acharNoHistorico(hist, c.fornecedor, c.descricao);
     const categoria = cats.find(x => norm(x) === norm(c.categoria)) || (h && h.categoria && cats.includes(h.categoria) ? h.categoria : 'Outros');
     deps.criarConta(destino, { id: c.id, vencimento: c.vencimento, descricao: c.descricao, valor: c.valor, recorrente: c.recorrente, boleto_chegou: c.boleto_chegou,
-      pago_por: '', categoria, tipo_nota: c.tipo_nota || '', fornecedor: c.fornecedor || '', a_chegar: c.a_chegar, grupo_parcela: c.grupo_parcela || '', linha_digitavel: c.linha_digitavel || '' }, autor);
+      pago_por: '', categoria, tipo_nota: c.tipo_nota || '', fornecedor: c.fornecedor || '', a_chegar: c.a_chegar, grupo_parcela: c.grupo_parcela || '', linha_digitavel: c.linha_digitavel || '', ia_log: c.ia_log || '' }, autor, { evento: { a: 'moveu', d: 'veio da empresa ' + nomeOrigem } });
     const f = {};
     for (const k of ['comprovante', 'boleto_arquivo', 'pedido_arquivo']) if (c[k]) f[k] = c[k];
     if (paga) f.pago_por = c.pago_por; // recria a saída no Acerto da empresa certa
-    if (Object.keys(f).length) deps.atualizarConta(destino, c.id, f, autor);
+    if (Object.keys(f).length) deps.atualizarConta(destino, c.id, f, autor, { semEvento: true });
   }
   try {
     const todos = lerHashes(), ids = new Set(contas.map(c => c.id));
@@ -621,6 +630,7 @@ async function aplicarComandoLanc({ jid, m, quem, cmd, u }) {
       if (mov.descricao) f.descricao = mov.descricao;
       if (mov.data) f.data = mov.data;
       db.updateMovimentacao(slug, l.id, f);
+      marcaIA(slug, 'movimentacao', l.id, { a: 'alterou', d: typeof db.nomesCamposIA === 'function' ? db.nomesCamposIA(f) : Object.keys(f).join(', ') }, quem);
       db.addAuditLog(slug, autor, 'alterou', 'Movimentação', 'ID: ' + l.id + ' - ' + JSON.stringify(f));
     } else {
       const f = {};
@@ -628,6 +638,7 @@ async function aplicarComandoLanc({ jid, m, quem, cmd, u }) {
       if (dono.descricao) f.descricao = dono.descricao;
       if (dono.data) f.data = dono.data;
       db.updateContaDono(slug, l.id, f);
+      marcaIA(slug, 'conta_dono', l.id, { a: 'alterou', d: typeof db.nomesCamposIA === 'function' ? db.nomesCamposIA(f) : Object.keys(f).join(', ') }, quem);
       db.addAuditLog(slug, autor, 'alterou', 'Conta Dono', 'ID: ' + l.id + ' - ' + JSON.stringify(f));
     }
   }
@@ -646,7 +657,7 @@ async function aplicarComando({ jid, m, quem, cmd, u }) {
   if (u.tipo === 'acerto_comp') {
     if (!cmd.desfazer) { await falar(jid, 'O último foi só o anexo do comprovante num lançamento do Acerto — não tem o que corrigir aí. Para tirar o anexo, responda "desfazer".', m); return; }
     const a = db.getAcertoById(u.slug, u.ids[0]);
-    if (a && a.comprovante) { const abs = comprovantePath(a.comprovante); if (abs) { try { fs.unlinkSync(abs); } catch (e) {} } db.setAcertoComprovante(u.slug, a.id, ''); }
+    if (a && a.comprovante) { const abs = comprovantePath(a.comprovante); if (abs) { try { fs.unlinkSync(abs); } catch (e) {} } db.setAcertoComprovante(u.slug, a.id, ''); semMarcaIA(() => db.tirarUltimoIA(u.slug, 'acerto', a.id, 'anexou')); }
     if (ultimos[jid] === u) delete ultimos[jid];
     u.desfeito = true; salvarCitaveis();
     registrar('desfazer', 'Anexo do comprovante no Acerto' + (a ? ': ' + a.descricao : ''), { quem, empresa: u.slug });
@@ -691,6 +702,7 @@ async function aplicarComando({ jid, m, quem, cmd, u }) {
         if (c.comprovante && c.comprovante !== a.comprovante) { const abs = comprovantePath(c.comprovante); if (abs) { try { fs.unlinkSync(abs); } catch (e) {} } }
         if (c.boleto_arquivo && c.boleto_arquivo !== a.boleto_arquivo) { const abs = comprovantePath(c.boleto_arquivo); if (abs) { try { fs.unlinkSync(abs); } catch (e) {} } } // apaga só o boleto novo; o anterior volta
         db.updateContaPagar(slug, c.id, { pago_por: a.pago_por || '', comprovante: a.comprovante || '', valor: a.valor, vencimento: a.vencimento, descricao: a.descricao, categoria: a.categoria, fornecedor: a.fornecedor || '', recorrente: a.recorrente ? 1 : 0, tipo_nota: a.tipo_nota || '', boleto_chegou: a.boleto_chegou, linha_digitavel: a.linha_digitavel || '', boleto_arquivo: a.boleto_arquivo || '' });
+        if (a.ia_log !== undefined) semMarcaIA(() => db.definirIA(slug, 'contas_pagar', c.id, a.ia_log || ''));
         db.addAuditLog(slug, autor, 'alterou', 'Contas a Pagar', 'ID: ' + c.id + ' - desfeito pelo WhatsApp');
       }
       nomes.push(c.descricao + ' (' + fmtV(c.valor) + ')');
@@ -728,9 +740,11 @@ async function aplicarComando({ jid, m, quem, cmd, u }) {
   }
   if (!Object.keys(campos).length) { await falar(jid, 'Não entendi o que corrigir. Ex.: D, F, rec, cat energia, venc 10/12, valor 450, empresa TMT.', m); return; }
 
+  const noAcerto = Object.keys(campos).filter(k => ['categoria', 'tipo_nota', 'fornecedor', 'recorrente', 'valor'].includes(k));
   for (const c of contas) {
     deps.atualizarConta(slug, c.id, campos, autor);
     db.updateAcertoPorConta(slug, c.id, campos);
+    if (noAcerto.length && estaPaga(c)) semMarcaIA(() => db.registrarIAAcertoPorConta(slug, c.id, { a: 'alterou', d: db.nomesCamposIA(campos), q: quem }));
   }
   u.quando = Date.now();
   const atual = ids.map(id => db.getContaPagarById(slug, id)).filter(Boolean);
@@ -1503,6 +1517,7 @@ async function anexarNoAcerto({ jid, m, quem, slug, media, acertoId }) {
   } else {
     const rel = salvarComprovante(slug, a.id, media, 'acerto_');
     db.setAcertoComprovante(slug, a.id, rel);
+    marcaIA(slug, 'acerto', a.id, { a: 'anexou', d: 'comprovante' }, quem);
     db.addAuditLog(slug, autor, 'alterou', 'Acerto', 'ID: ' + a.id + ' - anexou comprovante');
     lembrarUltimo(jid, slug, [a.id], 'acerto_comp');
   }
@@ -1532,13 +1547,13 @@ async function executarLancamento({ jid, m, quem, slug, nomeEmp, analise, media 
   const feitos = [];
   if (l.movimentacao) {
     const item = { id: novoId(), data, descricao: desc, entrada: l.tipo_mov === 'entrada' ? valor : 0, saida: l.tipo_mov === 'saida' ? valor : 0, diferenca: 0 };
-    db.addMovimentacao(slug, item);
+    db.addMovimentacao(slug, item, marcaIANova({ a: 'criou' }, quem));
     db.addAuditLog(slug, autor, 'criou', 'Movimentação', 'ID: ' + item.id + ' - ' + desc + ' - Entrada: ' + item.entrada + ' Saída: ' + item.saida);
     feitos.push({ tabela: 'movimentacao', id: item.id });
   }
   if (l.conta_celso) {
     const item = { id: novoId(), data, tipo: l.tipo_celso, descricao: desc, valor };
-    db.addContaDono(slug, item);
+    db.addContaDono(slug, item, marcaIANova({ a: 'criou' }, quem));
     db.addAuditLog(slug, autor, 'criou', 'Conta Dono', 'ID: ' + item.id + ' - ' + desc + ' - R$ ' + valor);
     feitos.push({ tabela: 'conta_dono', id: item.id });
   }
