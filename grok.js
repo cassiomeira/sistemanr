@@ -6,11 +6,44 @@ const MODELO_PADRAO = 'grok-4.3';
 const NV_BASE = 'https://integrate.api.nvidia.com/v1';
 const NV_MODELO = 'meta/llama-4-maverick-17b-128e-instruct';
 
+// objetos {...} de primeiro nível dentro de um texto (respeita chaves dentro de strings)
+function objetosJson(t) {
+  const out = [];
+  for (let i = t.indexOf('{'); i !== -1; ) {
+    let nivel = 0, str = false, esc = false, fim = -1;
+    for (let j = i; j < t.length; j++) {
+      const ch = t[j];
+      if (str) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') str = false; continue; }
+      if (ch === '"') str = true;
+      else if (ch === '{') nivel++;
+      else if (ch === '}') { nivel--; if (nivel === 0) { fim = j; break; } }
+    }
+    if (fim === -1) break;
+    out.push(t.slice(i, fim + 1));
+    i = t.indexOf('{', fim + 1);
+  }
+  return out;
+}
 function parseJson(text) {
   let t = String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   const ini = t.indexOf('{'), fim = t.lastIndexOf('}');
   if (ini === -1 || fim === -1) throw new Error('A IA não devolveu JSON');
-  return JSON.parse(t.substring(ini, fim + 1));
+  try { return JSON.parse(t.substring(ini, fim + 1)); }
+  catch (e0) {
+    // a IA às vezes devolve o JSON repetido ("{...}{...}") ou com texto entre chaves depois: fica com o último objeto válido
+    const objs = objetosJson(t);
+    for (let k = objs.length - 1; k >= 0; k--) { try { const v = JSON.parse(objs[k]); if (v && typeof v === 'object') return v; } catch (e) {} }
+    throw e0;
+  }
+}
+// texto da resposta da Responses API: só a ÚLTIMA mensagem do assistente
+// (juntar todas as partes duplicava o JSON quando a API devolvia mais de uma mensagem)
+function textoResposta(data) {
+  const msgs = ((data && data.output) || []).filter(o => o && o.type === 'message' && Array.isArray(o.content));
+  const ult = msgs.length ? msgs[msgs.length - 1].content.map(c => (c && c.text) || '').join('') : '';
+  if (ult.trim()) return ult;
+  if (data && typeof data.output_text === 'string' && data.output_text.trim()) return data.output_text;
+  return ((data && data.output) || []).flatMap(o => o.content || []).map(c => c.text || '').join('');
 }
 
 async function post(apiKey, rota, body, base, rotulo) {
@@ -93,8 +126,7 @@ async function perguntarGrok(cfg, entrada) {
     if (imagens.length && e.status && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 429) {
       const input = [{ role: 'user', content: imagens.map(img => ({ type: 'input_image', image_url: 'data:' + img.mimeType + ';base64,' + img.buffer.toString('base64') })).concat([{ type: 'input_text', text: entrada.system + '\n\n' + entrada.texto + '\n\nResponda somente com o JSON.' }]) }];
       const data = await post(cfg.apiKey, '/responses', { model: modelo, input });
-      const txt = (data.output || []).flatMap(o => o.content || []).map(c => c.text || '').join('') || data.output_text || '';
-      return parseJson(txt);
+      return parseJson(textoResposta(data));
     }
     throw e;
   }
@@ -137,13 +169,18 @@ async function perguntarPdfJson(cfg, buffer, nome, instrucao) {
   if (!up.ok || !arq.id) throw new Error('Grok (envio do PDF) ' + up.status + ': ' + ((arq.error && (arq.error.message || arq.error)) || upTxt.slice(0, 200)));
   try {
     const modelos = [...new Set([cfg.modelo || MODELO_PADRAO, 'grok-4.7'])];
+    if (modelos.length === 1) modelos.push(modelos[0]); // uma segunda tentativa se a resposta vier quebrada
     let erro;
     for (const modelo of modelos) {
       try {
         const data = await post(cfg.apiKey, '/responses', { model: modelo, input: [{ role: 'user', content: [{ type: 'input_text', text: instrucao + '\n\nResponda somente com o JSON.' }, { type: 'input_file', file_id: arq.id }] }] });
-        const txt = (data.output || []).flatMap(o => o.content || []).map(c => c.text || '').join('') || data.output_text || '';
-        return parseJson(txt);
-      } catch (e) { erro = e; if (!(e.status >= 400 && e.status < 500) || e.status === 401 || e.status === 429) break; }
+        return parseJson(textoResposta(data));
+      } catch (e) {
+        erro = e;
+        // tenta de novo (ou com o outro modelo) quando a resposta não veio em JSON ou o modelo recusou o pedido (4xx)
+        const repetir = !e.status || (e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 429);
+        if (!repetir) break;
+      }
     }
     throw erro;
   } finally {
@@ -191,4 +228,4 @@ async function buscarImagens(cfg, consulta) {
   return [...new Set(urls)];
 }
 
-module.exports = { perguntarJson, transcreverAudio, perguntarPdfJson, chatFerramentas, buscarImagens, testar, MODELO_PADRAO, NV_MODELO };
+module.exports = { perguntarJson, transcreverAudio, perguntarPdfJson, chatFerramentas, buscarImagens, testar, MODELO_PADRAO, NV_MODELO, _parseJson: parseJson, _textoResposta: textoResposta };

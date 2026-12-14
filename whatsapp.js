@@ -1035,10 +1035,20 @@ async function analisarEExecutar({ jid, m, texto, media, quem, empresaFixa, cfg,
     else if (media.mimeType === 'application/pdf') {
       anexoTexto = await extrairPdfTexto(media.buffer);
       if (!anexoTexto || anexoTexto.length < 25) {
-        // PDF escaneado (só imagem): o Grok lê o PDF pela API de arquivos
-        const t = await transcreverPdf(media.buffer, media.nome);
-        if (t.error) { await falar(jid, 'O PDF veio sem texto (escaneado) e não consegui ler com a IA: ' + t.error + '\nManda uma foto/print do comprovante.', m); return; }
-        anexoTexto = '(transcrito por OCR da IA — confira o valor)\n' + t.texto;
+        // PDF só com imagem (Caixa, Sicoob e outros bancos geram o comprovante assim): tira a figura do PDF e lê como foto.
+        // Só se não der (formato que não sabemos abrir) o PDF vai para a API de arquivos da IA.
+        let figuras = [];
+        try { figuras = require('./pdf_imagem').imagensDoPdf(media.buffer) || []; } catch (e) { figuras = []; }
+        if (figuras.length) {
+          anexoTexto = '';
+          for (const f of figuras) imagens.push({ buffer: f.buffer, mimeType: f.mimeType });
+          extra = (extra ? extra + '\n' : '') + 'O anexo é um PDF sem texto (só imagem): ' + (figuras.length > 1 ? 'as ' + figuras.length + ' imagens anexas são partes dele, em ordem — é UM documento só.' : 'a imagem anexa é a página dele.');
+          registrar('analise', 'PDF sem texto lido pela imagem da página (' + figuras.map(f => f.largura + 'x' + f.altura).join(', ') + ')', { quem });
+        } else {
+          const t = await transcreverPdf(media.buffer, media.nome);
+          if (t.error) { await falar(jid, 'Não consegui ler esse PDF agora. Manda de novo, ou uma foto/print do comprovante.', m); return; }
+          anexoTexto = '(transcrito por OCR da IA — confira o valor)\n' + t.texto;
+        }
       } else {
         try { const b = boletoLib.parseBoletoPdf(anexoTexto); if (b.linha) boletoPdf = b; } catch (e) {}
         // Vários boletos (linhas digitáveis diferentes) no mesmo PDF: um lançamento para cada
