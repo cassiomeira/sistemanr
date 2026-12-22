@@ -6,6 +6,7 @@ const db = require('./database');
 const grok = require('./grok');
 const boletoLib = require('./boleto');
 const clientes = require('./clientes_ia');
+const etiquetas = require('./etiquetas');
 
 const dataDir = path.join(__dirname, 'data');
 const authDir = path.join(dataDir, 'whatsapp', 'auth');
@@ -809,6 +810,13 @@ async function tratarMensagem(m) {
   if (ehGrupo) {
     gruposCache[jid] = Object.assign(gruposCache[jid] || { nome: jid }, { ultima: new Date().toISOString() });
     if (!gruposCache[jid].nome || gruposCache[jid].nome === jid) { try { gruposCache[jid].nome = (await sock.groupMetadata(jid)).subject || jid; } catch (e) {} }
+  }
+  // ---------- ETIQUETAS de entrega: grupo próprio, qualquer participante manda; nunca vira conta ----------
+  if (ehGrupo && /^#etiquetas\b/i.test(texto)) { if (nomeAutorizado(remetentePn(m), !!m.key.fromMe)) await etiquetas.comando(jid, texto, m); return; }
+  if (ehGrupo && etiquetas.ehGrupo(jid)) {
+    return etiquetas.tratar({ jid, m, msg, texto, quem: m.pushName || remetentePn(m) || 'grupo', citado: idCitado(msg),
+      baixar: async () => ({ buffer: await comPrazo(baileys.downloadMediaMessage({ key: m.key, message: msg }, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }), 60000, 'o WhatsApp demorou para entregar a foto'),
+        mimeType: ((msg.imageMessage && msg.imageMessage.mimetype) || 'image/jpeg').split(';')[0].toLowerCase() }) });
   }
   // ---------- atendimento de CLIENTES da loja (conversa individual com número não autorizado) ----------
   if (!ehGrupo && clientes.ativo()) {
@@ -1657,8 +1665,18 @@ async function avisarEquipe(txt, numero) {
   if (numero) { const j = await jidDoNumero(numero); if (j) return responder(j, txt); }
   return enviarAoDono(txt, 'Aviso de cliente');
 }
+async function enviarSimples(jid, texto, quoted) {
+  if (!sock) return null;
+  try {
+    const r = await sock.sendMessage(jid, { text: MARCA + ' ' + texto }, quoted ? { quoted } : undefined);
+    const id = r && r.key && r.key.id;
+    if (id) idsEnviados.add(id);
+    return id || null;
+  } catch (e) { registrar('erro', 'Falha ao responder: ' + e.message); return null; }
+}
 function init(d) {
   deps = d || {};
+  try { etiquetas.init({ dataDir: db.getDataDir ? db.getDataDir() : path.join(__dirname, 'data'), lerConfig, salvarConfig, grokCfg, grok, enviar: enviarSimples, registrar }); } catch (e) { registrar('erro', 'Etiquetas: ' + e.message); }
   try { clientes.init({ dataDir: db.getDataDir ? db.getDataDir() : path.join(__dirname, 'data'), lerConfig, grokCfg, grok, responder: (jid, t) => responder(jid, t), responderImagem, avisarEquipe, registrar }); } catch (e) { registrar('erro', 'Atendimento de clientes: ' + e.message); }
   const cfg = lerConfig();
   if (cfg.ativo && fs.existsSync(path.join(authDir, 'creds.json'))) setTimeout(() => conectar().catch(e => registrar('erro', e.message)), 3000);

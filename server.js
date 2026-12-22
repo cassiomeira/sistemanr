@@ -29,6 +29,18 @@ app.post('/ponte/internews', express.raw({ type: '*/*', limit: '80mb' }), (req, 
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
+// === PONTE ETIQUETAS (Papai Noel): o PC da loja busca as confirmadas e devolve o horário da rota ===
+function chavePonteOk(req) {
+  const chave = Buffer.from(String(require('./whatsapp').lerConfig().ponte_chave || '')), veio = Buffer.from(String(req.headers['x-chave-ponte'] || ''));
+  return chave.length > 0 && veio.length === chave.length && crypto.timingSafeEqual(veio, chave);
+}
+app.get('/ponte/etiquetas', (req, res) => { if (!chavePonteOk(req)) return res.status(403).json({ error: 'chave inválida' }); res.json({ etiquetas: require('./etiquetas').lista() }); });
+app.post('/ponte/etiquetas/resultado', async (req, res) => {
+  if (!chavePonteOk(req)) return res.status(403).json({ error: 'chave inválida' });
+  if (require('./whatsapp').status().status !== 'conectado') return res.status(503).json({ error: 'WhatsApp desconectado' });
+  try { await require('./etiquetas').resultados(req.body && req.body.itens); res.json({ ok: true }); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // === LOGIN (sem auth) ===
 app.post('/api/login', (req, res) => {
   const { username, senha } = req.body;
