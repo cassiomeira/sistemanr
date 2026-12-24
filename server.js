@@ -49,15 +49,46 @@ app.post('/api/login', (req, res) => {
   if (!user) return res.status(401).json({ error: 'Usuário ou senha inválidos' });
   const token = genToken();
   sessions.set(token, user);
-  res.json({ token, user: { id: user.id, username: user.username, nome: user.nome, role: user.role, permissoes: user.permissoes } });
+  res.json({ token, user: { id: user.id, username: user.username, nome: user.nome, role: user.role, permissoes: user.permissoes, empresas: user.empresas } });
 });
+
+// === EMPRESAS POR USUÁRIO ===
+// Lista vazia (padrão) = todas. Admin sempre vê todas. Devolve null quando não há limite, ou os slugs liberados que ainda existem.
+const ROTAS_SEM_EMPRESA = new Set(['/me', '/me/senha', '/logout', '/empresas']);
+function empresasDoUsuario(user) {
+  if (!user || user.role === 'admin' || !Array.isArray(user.empresas) || !user.empresas.length) return null;
+  return db.getEmpresas().map(e => e.slug).filter(s => user.empresas.includes(s));
+}
+function empresasVisiveis(user) {
+  const limite = empresasDoUsuario(user);
+  return db.getEmpresas().filter(e => !limite || limite.includes(e.slug));
+}
+// Confere a lista que veio da tela: undefined = não mexer; null = inválida
+function lerListaEmpresas(v) {
+  if (v === undefined) return undefined;
+  if (!Array.isArray(v)) return null;
+  const existem = db.getEmpresas().map(e => e.slug), ok = existem.filter(s => v.includes(s));
+  return v.length && !ok.length ? null : ok;
+}
+// O alerta de "já lançado em outra empresa" continua valendo, mas sem mostrar os dados de uma empresa que a pessoa não vê
+function ocultarOutrasEmpresas(user, suspeitas) {
+  const limite = empresasDoUsuario(user);
+  if (!limite) return suspeitas;
+  return suspeitas.map(x => !x.ref || !x.ref.empresa || limite.includes(x.ref.empresa) ? x
+    : Object.assign({}, x, { ref: undefined, msg: x.regra === 'empresa_trocada' ? 'Esse fornecedor nunca foi lançado nesta empresa, mas costuma ser lançado em outra do grupo. Confira se a empresa está certa.'
+      : 'Parece que essa conta já está lançada em outra empresa do grupo. Confirme com o administrador.' }));
+}
+function semLimite(req, res, next) { if (empresasDoUsuario(req.user)) return res.status(403).json({ error: 'Acesso negado' }); next(); }
 
 // === AUTH MIDDLEWARE ===
 app.use('/api', (req, res, next) => {
   const token = (req.headers.authorization || '').replace('Bearer ', '');
   if (!token || !sessions.has(token)) return res.status(401).json({ error: 'Não autenticado' });
   req.user = sessions.get(token);
-  req.emp = req.headers['x-empresa'] || 'nunesrocha';
+  // usuário limitado a algumas empresas: qualquer outra é recusada aqui, antes de chegar nas rotas
+  const limite = empresasDoUsuario(req.user);
+  req.emp = req.headers['x-empresa'] || (limite ? limite[0] : 'nunesrocha');
+  if (limite && !limite.includes(req.emp) && !ROTAS_SEM_EMPRESA.has(req.path)) return res.status(403).json({ error: 'Você não tem acesso a esta empresa', sem_empresa: true });
   next();
 });
 
@@ -72,7 +103,7 @@ function barrarSeSuspeito(req, res, tipo, item, opt) {
   const confirmado = req.body && req.body._confirmar_trava;
   if (req.body) delete req.body._confirmar_trava;
   let suspeitas = [];
-  try { suspeitas = trava.verificar(req.emp, tipo, item, opt); } catch (e) { console.error('Erro na trava:', e.message); return false; }
+  try { suspeitas = ocultarOutrasEmpresas(req.user, trava.verificar(req.emp, tipo, item, opt)); } catch (e) { console.error('Erro na trava:', e.message); return false; }
   if (!suspeitas.length) return false;
   if (confirmado) {
     db.addAuditLog(req.emp, req.user.nome, 'confirmou alerta', tipo === 'conta' ? 'Contas a Pagar' : 'Acerto', (item.descricao || '') + ' - ' + suspeitas.map(x => x.msg).join(' | '));
@@ -84,7 +115,7 @@ function barrarSeSuspeito(req, res, tipo, item, opt) {
 app.post('/api/trava/verificar', (req, res) => {
   const { tipo, item, id } = req.body || {};
   const antes = id ? (tipo === 'conta' ? db.getContaPagarById(req.emp, id) : db.getAcertoById(req.emp, id)) : null;
-  res.json({ suspeitas: trava.verificar(req.emp, tipo === 'acerto' ? 'acerto' : 'conta', antes ? Object.assign({}, antes, item) : (item || {}), { id, antes }) });
+  res.json({ suspeitas: ocultarOutrasEmpresas(req.user, trava.verificar(req.emp, tipo === 'acerto' ? 'acerto' : 'conta', antes ? Object.assign({}, antes, item) : (item || {}), { id, antes })) });
 });
 
 // === USUÁRIOS (admin only) ===
@@ -93,13 +124,17 @@ app.get('/api/usuarios', adminOnly, (req, res) => res.json(db.getUsuarios()));
 app.post('/api/usuarios', adminOnly, (req, res) => {
   const { username, senha, nome, role, permissoes } = req.body;
   if (!username || !senha || !nome) return res.status(400).json({ error: 'Campos obrigatórios: username, senha, nome' });
-  const ok = db.addUsuario(username, senha, nome, role, permissoes);
+  const empresas = lerListaEmpresas(req.body.empresas);
+  if (empresas === null) return res.status(400).json({ error: 'Escolha pelo menos uma empresa válida' });
+  const ok = db.addUsuario(username, senha, nome, role, permissoes, empresas);
   if (!ok) return res.status(400).json({ error: 'Usuário já existe' });
   res.json({ ok: true });
 });
 app.put('/api/usuarios/:id', adminOnly, (req, res) => {
-  db.updateUsuario(parseInt(req.params.id), req.body);
-  for (const [t, u] of sessions) { if (u.id === parseInt(req.params.id)) { if (req.body.permissoes) u.permissoes = req.body.permissoes; if (req.body.nome) u.nome = req.body.nome; } }
+  const empresas = lerListaEmpresas(req.body.empresas);
+  if (empresas === null) return res.status(400).json({ error: 'Escolha pelo menos uma empresa válida' });
+  db.updateUsuario(parseInt(req.params.id), Object.assign({}, req.body, { empresas }));
+  for (const [t, u] of sessions) { if (u.id === parseInt(req.params.id)) { if (empresas) u.empresas = empresas; if (req.body.permissoes) u.permissoes = req.body.permissoes; if (req.body.nome) u.nome = req.body.nome; } }
   res.json({ ok: true });
 });
 app.delete('/api/usuarios/:id', adminOnly, (req, res) => {
@@ -148,18 +183,19 @@ app.delete('/api/lembretes/:id', (req, res) => {
 });
 
 // === EMPRESAS ===
-app.get('/api/empresas', (req, res) => res.json(db.getEmpresas()));
-app.post('/api/empresas', (req, res) => {
+app.get('/api/empresas', (req, res) => res.json(empresasVisiveis(req.user)));
+app.post('/api/empresas', semLimite, (req, res) => {
   const { slug, nome } = req.body;
   if (!slug || !nome) return res.status(400).json({ error: 'slug e nome obrigatórios' });
   const ok = db.addEmpresa(slug.toLowerCase().replace(/[^a-z0-9]/g, ''), nome);
   res.json({ ok });
 });
-app.delete('/api/empresas/:slug', (req, res) => {
+app.delete('/api/empresas/:slug', semLimite, (req, res) => {
   const ok = db.delEmpresa(req.params.slug);
   res.json({ ok });
 });
 app.put('/api/empresas/:slug/cor', (req, res) => {
+  if (!empresasVisiveis(req.user).some(e => e.slug === req.params.slug)) return res.status(403).json({ error: 'Acesso negado' });
   const { cor, fundo } = req.body;
   const list = db.getEmpresas();
   const emp = list.find(e => e.slug === req.params.slug);
@@ -1538,7 +1574,7 @@ iaConsulta.init({ query: (s, sql, p) => db.query_raw(s, sql, p), empresas: () =>
 iaRel.init({ query: (s, sql, p) => db.query_raw(s, sql, p), empresas: () => db.getEmpresas(), grokCfg: () => whatsapp.grokCfg(), grok, trava, dataDir: db.getDataDir() });
 app.post('/api/ia/perguntar', async (req, res) => {
   try {
-    const r = await iaConsulta.perguntar({ pergunta: req.body && req.body.pergunta, empresaTela: req.emp, admin: req.user.role === 'admin' });
+    const r = await iaConsulta.perguntar({ pergunta: req.body && req.body.pergunta, empresaTela: req.emp, admin: req.user.role === 'admin', empresas: empresasVisiveis(req.user) });
     db.addAuditLog(req.emp, req.user.nome, 'perguntou', 'IA', String(req.body.pergunta || '').slice(0, 300));
     res.json(r);
   } catch (e) { res.json({ error: e.message }); }
@@ -1556,12 +1592,16 @@ app.post('/api/ia/extrato', upload.single('arquivo'), async (req, res) => {
   } catch (e) { res.json({ error: e.message }); }
 });
 app.get('/api/ia/alertas', (req, res) => {
-  try { res.json(iaRel.alertas({ slug: req.query.todas ? '' : req.emp, dias: parseInt(req.query.dias) || 60 })); } catch (e) { res.json({ error: e.message }); }
+  try {
+    const a = iaRel.alertas({ slug: req.query.todas ? '' : req.emp, slugs: empresasDoUsuario(req.user), dias: parseInt(req.query.dias) || 60 });
+    for (const r of a.empresas) r.suspeitos = ocultarOutrasEmpresas(req.user, r.suspeitos);
+    res.json(a);
+  } catch (e) { res.json({ error: e.message }); }
 });
 // "Este alerta está errado / não precisa": o alerta some do quadro e do WhatsApp; fica guardado (quem e quando) e dá para restaurar
 app.post('/api/ia/alertas/dispensar', (req, res) => {
   try {
-    const r = iaRel.dispensar(req.body && req.body.itens, req.user.nome);
+    const r = iaRel.dispensar(((req.body && req.body.itens) || []).filter(i => i && empresasVisiveis(req.user).some(e => e.slug === i.empresa)), req.user.nome);
     const porEmp = {};
     for (const it of r.itens) (porEmp[it.empresa] = porEmp[it.empresa] || []).push(it);
     for (const slug of Object.keys(porEmp)) db.addAuditLog(slug, req.user.nome, 'dispensou alerta', 'Assistente IA', porEmp[slug].map(i => (i.titulo || i.chave) + (i.detalhe ? ' (' + i.detalhe + ')' : '')).join(' | ').slice(0, 900));
@@ -1570,13 +1610,13 @@ app.post('/api/ia/alertas/dispensar', (req, res) => {
 });
 app.post('/api/ia/alertas/restaurar', (req, res) => {
   try {
-    const r = iaRel.restaurar(String((req.body && req.body.chave) || ''));
+    const r = iaRel.restaurar(String((req.body && req.body.chave) || ''), empresasDoUsuario(req.user));
     if (r.ok) db.addAuditLog(r.item.empresa, req.user.nome, 'restaurou alerta', 'Assistente IA', ((r.item.titulo || r.item.chave) + (r.item.detalhe ? ' (' + r.item.detalhe + ')' : '')).slice(0, 900));
     res.json(r.ok ? { ok: true } : { error: r.error });
   } catch (e) { res.json({ error: e.message }); }
 });
 app.post('/api/ia/resumo-mes', async (req, res) => {
-  try { res.json(await iaRel.resumoMes({ slug: req.body.todas ? '*' : req.emp, mes: req.body.mes })); } catch (e) { res.json({ error: e.message }); }
+  try { res.json(await iaRel.resumoMes({ slug: req.body.todas ? '*' : req.emp, slugs: empresasDoUsuario(req.user), mes: req.body.mes })); } catch (e) { res.json({ error: e.message }); }
 });
 app.post('/api/ia/enviar-whatsapp', adminOnly, async (req, res) => {
   try {
@@ -1763,7 +1803,7 @@ app.post('/api/restore', upload.single('dbfile'), (req, res) => {
 
 // === DASHBOARD GERAL (ALERTAS CROSS-EMPRESA) ===
 app.get('/api/alertas-geral', (req, res) => {
-  const empresas = db.getEmpresas();
+  const empresas = empresasVisiveis(req.user);
   const dias = parseInt(req.query.dias) || 0;
   const hoje = new Date();
   const limite = new Date(hoje);

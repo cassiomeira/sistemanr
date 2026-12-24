@@ -11,12 +11,20 @@ function fmt(v){return'R$ '+Number(v||0).toLocaleString('pt-BR',{minimumFraction
 function fD(d){if(!d)return'-';d=d.split('T')[0];let p=d.split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:d;}
 function gM(){return document.getElementById('monthSelector').value;}
 function toast(m,t){t=t||'success';let c=document.getElementById('toastContainer'),e=document.createElement('div');e.className='toast toast-'+t;e.textContent=m;c.appendChild(e);setTimeout(()=>e.remove(),3000);}
+let recarregandoEmpresa=false;
 async function api(method,path,body,empresaOverride){
   const o={method,headers:{'Content-Type':'application/json','X-Empresa':empresaOverride||currentEmpresa}, cache:'no-store'};
   if(authToken)o.headers['Authorization']='Bearer '+authToken;
   if(body)o.body=JSON.stringify(body);
   const resp=await fetch(path,o);
   if(resp.status===401){showLogin();throw new Error('unauthorized');}
+  if(resp.status===403){
+    const d=await resp.clone().json().catch(()=>({}));
+    if(d.sem_empresa){ // o administrador mudou as empresas deste usuário enquanto a tela estava aberta
+      if(!recarregandoEmpresa){recarregandoEmpresa=true;toast(d.error,'error');setTimeout(()=>location.reload(),1500);}
+      const e=new Error('sem_empresa');e.trava=true;throw e;
+    }
+  }
   if(resp.status===409){
     const d=await resp.json().catch(()=>({}));
     if(d&&d.trava){
@@ -79,7 +87,10 @@ function showApp(){
   document.getElementById('mainContent').style.display='';
   document.getElementById('topbarUserName').textContent=currentUser.nome;
   applyPermissions();
-  loadEmpresas().then(()=>refreshAll());
+  loadEmpresas().then(()=>{
+    if(!empresasList.length){toast('Seu usuário não tem nenhuma empresa liberada. Fale com o administrador.','error');return;}
+    refreshAll();
+  });
 }
 function applyPermissions(){
   let perms=currentUser.permissoes||[],isAdmin=currentUser.role==='admin';
@@ -129,7 +140,12 @@ function applyThemeBg(bgKey){
 }
 async function loadEmpresas(){
   empresasList=await api('GET','/api/empresas');
+  // usuário limitado: abre direto na primeira empresa liberada
+  if(empresasList.length&&!empresasList.some(e=>e.slug===currentEmpresa))currentEmpresa=empresasList[0].slug;
   let sel=document.getElementById('empresaSelector');
+  // criar/excluir empresa não é para usuário limitado (o servidor também recusa)
+  let limitado=currentUser&&currentUser.role!=='admin'&&(currentUser.empresas||[]).length>0;
+  document.querySelectorAll('[onclick^="NR.novaEmpresa"],[onclick^="NR.delEmpresa"]').forEach(b=>b.style.display=limitado?'none':'');
   sel.innerHTML=empresasList.map(e=>'<option value="'+e.slug+'"'+(e.slug===currentEmpresa?' selected':'')+'>'+e.nome+'</option>').join('');
   let emp=empresasList.find(e=>e.slug===currentEmpresa);
   document.getElementById('empresaNome').textContent=emp?emp.nome:'Sistema';
@@ -1529,6 +1545,24 @@ function renderPermsGrid(){
     return'<label class="perm-item '+checked+'"><input type="checkbox" '+(checked?'checked':'')+' onchange="NR.togglePerm(\''+p+'\');"><i class="fas '+(MENU_ICONS[p]||'fa-circle')+'"></i><span>'+(MENU_MAP[p]||p)+'</span></label>';
   }).join('');
 }
+// Empresas que o usuário enxerga: [] = todas (padrão)
+let newUserEmps=[],editEmpsData=[],todasEmpresas=[];
+function empsGridHtml(lista,quem){
+  const caixa=(slug,nome,icone,on)=>'<label class="perm-item '+(on?'checked':'')+'"><input type="checkbox" '+(on?'checked':'')+' onchange="NR.toggleEmpUser(\''+quem+'\',\''+slug+'\')"><i class="fas '+icone+'"></i><span>'+nome+'</span></label>';
+  return caixa('*','Todas as empresas','fa-globe',!lista.length)+todasEmpresas.map(e=>caixa(e.slug,e.nome,'fa-building',lista.includes(e.slug))).join('');
+}
+function renderEmpsGrid(quem){
+  const el=document.getElementById(quem==='novo'?'empsGrid':'editEmpsGrid');
+  if(el)el.innerHTML=empsGridHtml(quem==='novo'?newUserEmps:editEmpsData,quem);
+}
+// "Todas" limpa a lista; marcar uma empresa tira o "Todas"; desmarcar a última volta para "Todas"
+function toggleEmpUser(quem,slug){
+  let l=quem==='novo'?newUserEmps:editEmpsData;
+  l=slug==='*'?[]:(l.includes(slug)?l.filter(x=>x!==slug):l.concat(slug));
+  if(quem==='novo')newUserEmps=l;else editEmpsData=l;
+  renderEmpsGrid(quem);
+}
+const lerEmps=u=>{try{return JSON.parse(u.empresas||'[]');}catch(e){return[];}};
 function togglePerm(p){if(newUserPerms.includes(p))newUserPerms=newUserPerms.filter(x=>x!==p);else newUserPerms.push(p);renderPermsGrid();}
 renderPermsGrid();
 document.getElementById('formUsuario').addEventListener('submit',async function(e){
@@ -1538,20 +1572,22 @@ document.getElementById('formUsuario').addEventListener('submit',async function(
   let senha=document.getElementById('usr-senha').value;
   if(!nome||!login||!senha){toast('Preencha todos os campos','error');return;}
   try{
-    let res=await api('POST','/api/usuarios',{username:login,senha:senha,nome:nome,role:'user',permissoes:newUserPerms});
+    let res=await api('POST','/api/usuarios',{username:login,senha:senha,nome:nome,role:'user',permissoes:newUserPerms,empresas:newUserEmps});
     if(res.error){toast(res.error,'error');return;}
-    toast('Usuário criado!');this.reset();newUserPerms=[...ALL_PERMS];renderPermsGrid();renderUsuarios();
+    toast('Usuário criado!');this.reset();newUserPerms=[...ALL_PERMS];newUserEmps=[];renderPermsGrid();renderUsuarios();
   }catch(e){}
 });
 async function renderUsuarios(){
   try{
     let users=await api('GET','/api/usuarios');
+    todasEmpresas=empresasList;renderEmpsGrid('novo');
     document.querySelector('#tabelaUsuarios tbody').innerHTML=users.map(u=>{
       let perms=JSON.parse(u.permissoes||'[]');
       let tags=perms.map(p=>'<span>'+(MENU_MAP[p]||p)+'</span>').join('');
-      let isAdmin=u.role==='admin';
+      let isAdmin=u.role==='admin',emps=isAdmin?[]:lerEmps(u);
+      let empTags=emps.length?emps.map(s=>'<span>'+((todasEmpresas.find(e=>e.slug===s)||{}).nome||s)+'</span>').join(''):'Todas';
       let editBtn=isAdmin?'':'<button class="btn btn-sm" style="background:var(--blue);color:#fff" onclick="NR.openEditPerms('+u.id+',\''+u.nome.replace(/'/g,"\\'")+'\',\''+u.username+'\')" title="Editar permissões"><i class="fas fa-edit"></i></button>';
-      return'<tr><td><b>'+u.nome+'</b></td><td>'+u.username+'</td><td><span class="user-badge '+(isAdmin?'admin':'user')+'">'+(isAdmin?'Admin':'Usuário')+'</span></td><td><div class="user-perms-tags">'+tags+'</div></td><td>'+editBtn+(isAdmin?'':'<button class="btn btn-sm btn-danger" onclick="NR.delUser('+u.id+')"><i class="fas fa-trash"></i></button>')+'</td></tr>';
+      return'<tr><td><b>'+u.nome+'</b></td><td>'+u.username+'</td><td><span class="user-badge '+(isAdmin?'admin':'user')+'">'+(isAdmin?'Admin':'Usuário')+'</span></td><td><div class="user-perms-tags">'+empTags+'</div></td><td><div class="user-perms-tags">'+tags+'</div></td><td>'+editBtn+(isAdmin?'':'<button class="btn btn-sm btn-danger" onclick="NR.delUser('+u.id+')"><i class="fas fa-trash"></i></button>')+'</td></tr>';
     }).join('');
   }catch(e){}
 }
@@ -1564,6 +1600,7 @@ async function openEditPerms(id,nome,username){
   let users=await api('GET','/api/usuarios');
   let u=users.find(x=>x.id===id);
   editPermsData=u?JSON.parse(u.permissoes||'[]'):[...ALL_PERMS];
+  todasEmpresas=empresasList;editEmpsData=u?lerEmps(u):[];renderEmpsGrid('edit');
   let grid=document.getElementById('editPermsGrid');
   grid.innerHTML=ALL_PERMS.map(p=>{
     let checked=editPermsData.includes(p)?'checked':'';
@@ -1576,7 +1613,8 @@ function closeEditPerms(){document.getElementById('modalEditPerms').style.displa
 function toggleEditPerm(p,checked){if(checked&&!editPermsData.includes(p))editPermsData.push(p);if(!checked)editPermsData=editPermsData.filter(x=>x!==p);}
 async function saveEditPerms(){
   if(!editPermsUserId)return;
-  await api('PUT','/api/usuarios/'+editPermsUserId,{permissoes:editPermsData});
+  const r=await api('PUT','/api/usuarios/'+editPermsUserId,{permissoes:editPermsData,empresas:editEmpsData});
+  if(r&&r.error){toast(r.error,'error');return;}
   toast('Permissões atualizadas!');
   closeEditPerms();renderUsuarios();
 }
@@ -4811,7 +4849,7 @@ async function cliSimular(){
 }
 (function(){const n=document.getElementById('nav-configuracoes');if(n)n.addEventListener('click',()=>setTimeout(()=>{const p=document.getElementById('painelClientesIA');if(p&&p.offsetParent!==null)cliCarregar();},300));
   const t=document.getElementById('cli-sim-txt');if(t)t.addEventListener('keydown',e=>{if(e.key==='Enter')cliSimular();});})();
-Object.assign(window.NR,{cliCarregar,cliSalvar,cliSimular});
+Object.assign(window.NR,{toggleEmpUser,cliCarregar,cliSalvar,cliSimular});
 
 checkAuth();
 })();

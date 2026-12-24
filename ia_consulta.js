@@ -52,13 +52,13 @@ function promptPlano(pergunta, empresas, permitidas, contexto) {
   };
 }
 
-async function perguntar({ pergunta, empresaTela, admin }) {
+async function perguntar({ pergunta, empresaTela, admin, empresas: visiveis }) {
   if (!deps) throw new Error('módulo não iniciado');
   pergunta = String(pergunta || '').trim().slice(0, 600);
   if (!pergunta) throw new Error('Escreva a pergunta');
   const cfg = deps.grokCfg();
   if (!cfg || !cfg.apiKey) throw new Error('Chave do Grok não configurada (Configurações → WhatsApp + IA)');
-  const empresas = deps.empresas();
+  const empresas = visiveis || deps.empresas(); // só as empresas que o usuário enxerga
   const permitidas = Object.keys(TABELAS).concat(admin ? Object.keys(TABELAS_RH) : []);
   const nomeEmp = s => (empresas.find(e => e.slug === s) || {}).nome || s;
   const plano = await deps.grok.perguntarJson(cfg, promptPlano(pergunta, empresas, permitidas, empresaTela ? empresaTela + ' (' + nomeEmp(empresaTela) + ')' : ''));

@@ -23,6 +23,8 @@ function initUsersDB() {
     role TEXT NOT NULL DEFAULT 'user', permissoes TEXT NOT NULL DEFAULT '[]',
     ativo INTEGER NOT NULL DEFAULT 1
   )`);
+  // empresas que o usuário enxerga (lista de slugs); lista vazia = todas
+  try { usersDB.run("ALTER TABLE usuarios ADD COLUMN empresas TEXT NOT NULL DEFAULT '[]'"); } catch (e) {} // já existe
   const cnt = usersDB.exec("SELECT COUNT(*) FROM usuarios WHERE role='admin'")[0]?.values[0][0] || 0;
   if (cnt === 0) usersDB.run("INSERT INTO usuarios (username,senha_hash,nome,role,permissoes,ativo) VALUES (?,?,?,?,?,1)",
     ['admin', hashSenha('admin'), 'Administrador', 'admin', JSON.stringify(['dashboard','acerto','fat','contas-pagar','drogaria','cheques','conta-dono','distribuicao','colaboradores','relatorios','configuracoes','usuarios']), ]);
@@ -1297,9 +1299,9 @@ module.exports = {
   },
 
   // -- Usuários --
-  getUsuarios() { return queryUsers('SELECT id,username,nome,role,permissoes,ativo FROM usuarios ORDER BY id'); },
-  addUsuario(username, senha, nome, role, permissoes) {
-    try { runUsers('INSERT INTO usuarios (username,senha_hash,nome,role,permissoes,ativo) VALUES (?,?,?,?,?,1)', [username, hashSenha(senha), nome, role || 'user', JSON.stringify(permissoes || [])]); return true; }
+  getUsuarios() { return queryUsers('SELECT id,username,nome,role,permissoes,empresas,ativo FROM usuarios ORDER BY id'); },
+  addUsuario(username, senha, nome, role, permissoes, empresas) {
+    try { runUsers('INSERT INTO usuarios (username,senha_hash,nome,role,permissoes,empresas,ativo) VALUES (?,?,?,?,?,?,1)', [username, hashSenha(senha), nome, role || 'user', JSON.stringify(permissoes || []), JSON.stringify(empresas || [])]); return true; }
     catch(e) { return false; }
   },
   updateUsuario(id, fields) {
@@ -1308,6 +1310,7 @@ module.exports = {
     if (fields.nome !== undefined) { sets.push('nome=?'); vals.push(fields.nome); }
     if (fields.senha) { sets.push('senha_hash=?'); vals.push(hashSenha(fields.senha)); }
     if (fields.permissoes !== undefined) { sets.push('permissoes=?'); vals.push(JSON.stringify(fields.permissoes)); }
+    if (fields.empresas !== undefined) { sets.push('empresas=?'); vals.push(JSON.stringify(fields.empresas)); }
     if (fields.ativo !== undefined) { sets.push('ativo=?'); vals.push(fields.ativo ? 1 : 0); }
     if (sets.length) { vals.push(id); runUsers('UPDATE usuarios SET ' + sets.join(',') + ' WHERE id=?', vals); }
   },
@@ -1321,7 +1324,7 @@ module.exports = {
     if (!users.length) return null;
     const u = users[0];
     if (u.senha_hash !== hashSenha(senha)) return null;
-    return { id: u.id, username: u.username, nome: u.nome, role: u.role, permissoes: JSON.parse(u.permissoes || '[]') };
+    return { id: u.id, username: u.username, nome: u.nome, role: u.role, permissoes: JSON.parse(u.permissoes || '[]'), empresas: JSON.parse(u.empresas || '[]') };
   },
 
   // -- Somas (rascunhos compartilhados) --

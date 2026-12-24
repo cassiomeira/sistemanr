@@ -1419,11 +1419,12 @@
                     <div class="form-group"><label>Senha</label><input type="password" id="usr-senha" required></div>
                     <div class="form-group form-actions"><label>&nbsp;</label><button type="submit" class="btn btn-primary"><i class="fas fa-save"></i> Salvar</button></div>
                 </form>
+                <div class="mt-20"><label style="font-size:.75rem;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;font-weight:600">Empresas que o usuário enxerga</label><div class="perms-grid" id="empsGrid"></div></div>
                 <div class="mt-20"><label style="font-size:.75rem;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;font-weight:600">Permissões de Menu</label><div class="perms-grid" id="permsGrid"></div></div>
             </div>
             <div class="panel mt-20">
                 <div class="panel-header"><h3><i class="fas fa-users-cog"></i> Usuários Cadastrados</h3></div>
-                <div class="table-wrap"><table class="data-table" id="tabelaUsuarios"><thead><tr><th>Nome</th><th>Login</th><th>Tipo</th><th>Permissões</th><th>Ações</th></tr></thead><tbody></tbody></table></div>
+                <div class="table-wrap"><table class="data-table" id="tabelaUsuarios"><thead><tr><th>Nome</th><th>Login</th><th>Tipo</th><th>Empresas</th><th>Permissões</th><th>Ações</th></tr></thead><tbody></tbody></table></div>
             </div>
         </section>
 
@@ -1508,7 +1509,8 @@
         <div class="modal-card" style="max-width:480px">
             <div class="modal-header"><h3><i class="fas fa-user-shield"></i> Editar Permissões — <span id="editPermsUserName"></span></h3><button class="modal-close" onclick="NR.closeEditPerms()"><i class="fas fa-times"></i></button></div>
             <div style="padding:0 24px 24px">
-                <div class="perm-grid" id="editPermsGrid"></div>
+                <label style="font-size:.75rem;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;font-weight:600">Empresas que o usuário enxerga</label><div class="perms-grid" id="editEmpsGrid" style="margin-bottom:16px"></div>
+                <label style="font-size:.75rem;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;font-weight:600">Permissões de menu</label><div class="perm-grid" id="editPermsGrid"></div>
                 <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px"><button class="btn btn-outline" onclick="NR.closeEditPerms()">Cancelar</button><button class="btn btn-primary" onclick="NR.saveEditPerms()"><i class="fas fa-check"></i> Salvar</button></div>
             </div>
         </div>
@@ -1744,6 +1746,6 @@
         </div>
     </div>
     <div class="toast-container" id="toastContainer"></div>
-    <script src="app.js?v=125"></script>
+    <script src="app.js?v=126"></script>
 </body>
 </html>

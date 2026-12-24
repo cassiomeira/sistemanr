@@ -42,7 +42,7 @@ function soma(l, k) { return l.reduce((s, x) => s + (Number(x[k]) || 0), 0); }
 function alertas(opt) {
   opt = opt || {};
   const hoje = hojeISO();
-  const lista = deps.empresas().filter(e => !opt.slug || e.slug === opt.slug);
+  const lista = deps.empresas().filter(e => (!opt.slug || e.slug === opt.slug) && (!opt.slugs || opt.slugs.includes(e.slug)));
   const disp = opt.todos ? {} : lerDisp();
   const out = [];
   let total = 0;
@@ -117,10 +117,10 @@ function dispensar(itens, quem) {
 }
 
 /** Desfaz a dispensa de um alerta (ele volta a aparecer se ainda for verdade). */
-function restaurar(chave) {
+function restaurar(chave, slugs) {
   const disp = lerDisp();
   const antes = disp[chave];
-  if (!antes) return { ok: false, error: 'Esse alerta não está na lista de dispensados' };
+  if (!antes || (slugs && !slugs.includes(antes.empresa))) return { ok: false, error: 'Esse alerta não está na lista de dispensados' };
   delete disp[chave];
   gravarDisp(disp);
   return { ok: true, item: antes };
@@ -170,9 +170,9 @@ function textoSemIA(nome, n) {
 }
 
 /** Resumo do mês (texto) de uma empresa ou de todas ('*'). */
-async function resumoMes({ slug, mes }) {
+async function resumoMes({ slug, slugs, mes }) {
   mes = /^\d{4}-\d{2}$/.test(mes || '') ? mes : hojeISO().substring(0, 7);
-  const lista = deps.empresas().filter(e => slug === '*' || !slug || e.slug === slug);
+  const lista = deps.empresas().filter(e => (slug === '*' || !slug || e.slug === slug) && (!slugs || slugs.includes(e.slug)));
   const dados = lista.map(e => ({ empresa: e.nome, slug: e.slug, numeros: numerosMes(e.slug, mes) })).filter(d => d.numeros.acerto.n || d.numeros.contas_do_mes.n);
   if (!dados.length) return { texto: 'Nenhum lançamento em ' + mes.split('-').reverse().join('/') + '.', dados };
   const cfg = deps.grokCfg();
